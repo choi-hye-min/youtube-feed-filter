@@ -2,7 +2,9 @@
 
 ## Overview
 
-Communication between extension components (popup, background script, content script) uses Chrome's `chrome.runtime.sendMessage()` API.
+The popup and content scripts use `chrome.runtime.sendMessage()` to contact the background. The popup and background use `chrome.tabs.sendMessage()` to reach a tab's content script.
+
+The popup reads its initial settings from `chrome.storage.local` and sends all changes to the background for saving. Only a successful save triggers `applyFilter`. If a save fails or the reply is lost, the popup shows an error and displays the last confirmed value.
 
 ## Message Types
 
@@ -20,12 +22,7 @@ chrome.runtime.sendMessage({
 });
 ```
 
-**Response**:
-```javascript
-{ success: true }
-```
-
-**Side Effects**: Background script broadcasts `applyFilter` message to all YouTube tabs
+**Response** `{ success: true }` after saving or `{ success: false, error: 'storage_error' }` on failure.
 
 ---
 
@@ -43,17 +40,13 @@ chrome.runtime.sendMessage({
 });
 ```
 
-**Response**:
-```javascript
-{ success: true }
-```
-
-**Side Effects**: Background script broadcasts `applyFilter` message to all YouTube tabs
+**Response** `{ success: true }` after saving or `{ success: false, error: 'storage_error' }` on failure.
 
 ---
 
 ### 3. getState
-**From**: popup.js, content-script.js  
+**From**: content-script.js
+
 **To**: background.js  
 **Purpose**: Retrieve current filter settings
 
@@ -86,7 +79,7 @@ chrome.runtime.sendMessage({
 ### 4. applyFilter
 **From**: background.js  
 **To**: content-script.js (all YouTube tabs)  
-**Purpose**: Reload settings and re-evaluate the current page. A changed time threshold or repeat setting recreates the runtime and re-evaluates unfinished cards; disabling filtering cancels pending work. Unchanged settings retain the runtime. Runtime recreation preserves the current home visit and its already-recorded exposures, so settings changes do not increment exposure counts.
+**Purpose**: Reload settings and re-evaluate the current page. A changed time threshold recreates the active runtime and re-evaluates unfinished cards. Repeat settings restart only the home runtime, leaving pending `/watch` actions running. Disabling filtering cancels pending work. Unchanged settings retain the runtime. Runtime recreation preserves the current home visit and its already-recorded exposures, so settings changes do not increment exposure counts.
 
 ```javascript
 // Automatically broadcast by background.js when state changes
@@ -157,7 +150,7 @@ chrome.runtime.sendMessage({
 // page: 'home' or 'watch'
 ```
 
-**Response**: `{ success: true }` after storage is updated. Broadcasts `applyFilter` to YouTube tabs.
+**Response** `{ success: true }` after saving or `{ success: false, error: 'storage_error' }` on failure.
 
 ### 8. setLoggingEnabled
 
@@ -169,7 +162,7 @@ chrome.runtime.sendMessage({
 { action: 'setLoggingEnabled', enabled: true }
 ```
 
-**Response**: `{ success: true }` after storage is updated. Broadcasts `applyFilter`, so existing runtimes reload `loggingEnabled` without reloading the page.
+**Response** `{ success: true }` after saving or `{ success: false, error: 'storage_error' }` on failure. Existing runtimes receive the saved `loggingEnabled` value without reloading the page.
 
 ### 9. getStats
 
@@ -183,7 +176,7 @@ chrome.runtime.sendMessage({
 { detected: 12, skipped: 3 }
 ```
 
-Counts accumulate for the current tab until a full page reload. Rechecking the same card and video ID, including while upload metadata is unavailable, does not increase `detected`. `skipped` increases only after the target card's hidden result is confirmed.
+Counts accumulate for the current tab until a full page reload. Each scan evaluates the first eligible card per video ID. Cards without a video ID and ad slots on either page are excluded from `detected`. Rechecking the same card and video ID, including while upload metadata is unavailable, does not increase `detected`. `skipped` increases only after the target card's hidden result is confirmed.
 
 ### 10. setRepeatFilter
 
@@ -281,6 +274,8 @@ Only one MAIN world action may run at a time; overlapping requests return `actio
 
 Command discovery searches legacy renderer data (`data`, `__data.data`, and `__data`) and current view-model data (`rawProps.data` and `componentProps.data`), reading function-valued sources before searching for an explicitly identified "Not interested" feedback command.
 
+The search skips data and commands whose explicit `videoId` or `contentId` conflicts with `targetVideoId`. A conflicting entry disqualifies the entire command batch, even if an earlier entry contains feedback. The search can still use a matching source. If it encounters a conflict and finds no usable command, it returns `stale_target`. The script rechecks the page URL and card link immediately before calling the resolver.
+
 Execution uses the first callable YouTube method among `resolveCommand`, `resolve`, and `handleCommandWithCommandHandler`. The legacy methods receive the command alone. The last method also receives the card's menu button as its element context, falling back to the card itself when that button is absent. Missing capabilities return `missing_command` or `missing_resolver`; the card remains visible. There is no UI fallback: the extension does not open menus, click menu items, or dispatch Escape. If a user menu is already open, `menu_busy` defers feedback without changing that menu. These methods are YouTube internals, not a public API contract.
 
 The extension temporarily suppresses `focus`, `scrollIntoView`, `window.scrollTo`, and `window.scrollBy` during the synchronous resolver call, then restores the previous methods in `finally` before waiting for its result. Separate persistent wrappers for `focus` and `scrollIntoView` guard only the actual hidden results belonging to this extension's actions. They block programmatic calls on a guarded result or its descendants while focus is outside that result; unrelated controls delegate to their native methods. This also covers delayed attempts to focus the result's Undo control after the command has returned.
@@ -332,7 +327,7 @@ Missing appearances, elapsed time, settings changes, and feedback success/failur
 - If storage keys are missing, defaults are applied (1month, enabled=true, repeatEnabled=false, repeatThreshold=3)
 - Filtering starts only after saved settings and the MAIN world script are loaded and YouTube is confirmed signed in
 - If the YouTube page is signed out, content script stops the active runtime and shows a sign-in notice; unknown authentication pauses filtering without assuming sign-in
-- Upload age extraction gracefully returns `null` if time text cannot be found on a video; a confirmed repeat count can still qualify that home card
+- Home and watch cards use upload metadata first, then a standalone age in the card's accessibility label. The adapters skip the title portion of a composite label. If neither source provides an age, a confirmed repeat count can still qualify a home card.
 - Repeat settings/exposure messages return `{ success: false, error }` for invalid input, a disabled repeat filter, a stale visit, or a storage failure as documented above. Failed storage does not count the video or acknowledge a successful save
 
 ---

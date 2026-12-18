@@ -33,6 +33,7 @@ function harness(cards, { repeat = false, counts = {}, page = 'home' } = {}) {
   const actions = [];
   const cancellations = [];
   const messages = [];
+  let scans = 0;
   let onExposure;
   const visit = { id: 'home-visit', counts: new Map(), pending: new Set(), processed: new Set(), ready: false, registering: false, closed: false };
   let timerId = 0;
@@ -70,7 +71,8 @@ function harness(cards, { repeat = false, counts = {}, page = 'home' } = {}) {
   });
   const state = { threshold: '1week', enabled: true, homeEnabled: true, watchEnabled: true, loggingEnabled: false, repeatEnabled: repeat, repeatThreshold: 3 };
   const adapter = {
-    key: page, matchesPath: () => true, findCandidates: () => cards,
+    key: page, matchesPath: () => true,
+    findCandidates() { scans++; return cards; },
     normalizeCandidate: element => element, isEligible: () => true,
     extractAge: element => element.age === null ? null : { ms: element.age * day, text: `${element.age} days ago` },
     extractTitle: element => element.id, getActionDelay: () => 0,
@@ -114,7 +116,7 @@ function harness(cards, { repeat = false, counts = {}, page = 'home' } = {}) {
   }
   return { window, runtime, state, actions, cancellations, respond, flush, advance, createRuntime,
     visit, messages, respondMessage, expose: element => onExposure(element),
-    stats: window.YouTubeSkipShared.getStats };
+    stats: window.YouTubeSkipShared.getStats, scans: () => scans };
 }
 
 test('lowering the threshold re-evaluates checked cards after runtime reset', () => {
@@ -281,12 +283,22 @@ test('a replacement card with the same video ID is reacquired', async () => {
   assert.equal(replacement.dataset.youtubeSkipId, h.actions[1].videoId);
 });
 
-test('nested candidates for the same video produce one queued request', async () => {
-  const h = harness([card('same', 14), card('same', 14)]);
+test('nested candidates cannot resubmit failed feedback until the card is replaced', async () => {
+  const cards = [card('same', 14), card('same', 14)];
+  const h = harness(cards);
   h.runtime.apply();
-  h.respond(h.actions[0]);
+  h.respond(h.actions[0], { method: 'result_timeout' });
   await h.flush();
+  h.runtime.apply();
   assert.equal(h.actions.length, 1);
+  assert.equal(cards[0].getAttribute(processed), 'failed');
+  assert.notEqual(cards[1].getAttribute(processed), 'queued');
+
+  cards[0].isConnected = false;
+  cards[0] = card('same', 14);
+  h.runtime.apply();
+  assert.equal(h.actions.length, 2);
+  assert.equal(cards[0].dataset.youtubeSkipId, h.actions[1].videoId);
 });
 
 test('only a tagged hidden result increments skipped and receives the reason', async () => {
@@ -381,12 +393,54 @@ test('same-path navigation stops old queued work', async () => {
   assert.equal(h.actions.length, 1);
 });
 
-test('cards without a stable video ID never send feedback actions', () => {
-  const h = harness([card(null, 14)]);
+test('cards are counted and processed only once a stable video ID appears', () => {
+  const video = card(null, 1);
+  const h = harness([video, card(null, 14)]);
   h.runtime.apply();
   assert.equal(h.actions.length, 0);
+  assert.equal(h.stats().detected, 0);
+  assert.equal(video.getAttribute(processed), null);
+  video.id = 'late-id';
+  video.age = 14;
+  h.runtime.apply();
+  h.runtime.apply();
+  assert.equal(h.stats().detected, 1);
+  assert.equal(h.actions.length, 1);
+  assert.equal(h.actions[0].targetVideoId, 'late-id');
 });
 
+test('exposure replies only recheck the qualifying card without scanning the feed', () => {
+  const recent = card('recent', 1);
+  const repeated = card('repeated', 1);
+  const h = harness([recent, repeated], { repeat: true, counts: { repeated: 3 } });
+  h.runtime.apply();
+  h.respondMessage('beginHomeVisit');
+  const scans = h.scans();
+  h.expose(recent);
+  h.respondMessage('recordHomeExposure');
+  assert.equal(h.scans(), scans);
+  assert.equal(h.actions.length, 0);
+  h.expose(repeated);
+  h.respondMessage('recordHomeExposure');
+  assert.equal(h.scans(), scans);
+  assert.equal(h.actions[0].targetVideoId, 'repeated');
+});
+
+test('exposure replies reacquire a replacement without acting on a recycled card', () => {
+  const original = card('repeated', 1);
+  const cards = [original];
+  const h = harness(cards, { repeat: true, counts: { repeated: 3 } });
+  h.runtime.apply();
+  h.respondMessage('beginHomeVisit');
+  h.expose(original);
+  original.id = 'different';
+  const replacement = card('repeated', 1);
+  cards.push(replacement);
+  h.respondMessage('recordHomeExposure');
+  assert.equal(h.actions.length, 1);
+  assert.equal(h.actions[0].targetVideoId, 'repeated');
+  assert.equal(replacement.dataset.youtubeSkipId, h.actions[0].videoId);
+});
 
 test('repeat filtering waits for actual exposure and persisted count even for checked or ageless cards', () => {
   for (const age of [1, null]) {

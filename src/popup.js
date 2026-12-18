@@ -13,6 +13,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const enableRepeatFilter = document.getElementById('enable-repeat-filter');
   const repeatThreshold = document.getElementById('repeat-threshold');
   const repeatControls = document.getElementById('repeat-filter-controls');
+  const settingsError = document.getElementById('settings-error');
   const repeatError = document.getElementById('repeat-filter-error');
   const pageToggleGroup = document.querySelector('.page-toggle-group');
   const controlsPanel = document.querySelector('.controls-panel');
@@ -24,6 +25,7 @@ document.addEventListener('DOMContentLoaded', () => {
   let authState = 'unknown';
   let savedRepeat = { enabled: false, threshold: 3 };
   let savingRepeat = false;
+  let savingSetting = false;
   const thresholdLabels = {
     '1day': '1 Day',
     '2days': '2 Days',
@@ -66,7 +68,13 @@ document.addEventListener('DOMContentLoaded', () => {
     enableRepeatFilter.checked = savedRepeat.enabled;
     repeatThreshold.value = String(savedRepeat.threshold);
     enableLogging.checked = savedLogging;
-    
+
+    bindSetting(thresholdSelect, threshold => ({ action: 'setThreshold', threshold }));
+    bindSetting(enableFilter, enabled => ({ action: 'setFilterEnabled', enabled }));
+    bindSetting(enableHomeFilter, enabled => ({ action: 'setPageFilterEnabled', page: 'home', enabled }));
+    bindSetting(enableWatchFilter, enabled => ({ action: 'setPageFilterEnabled', page: 'watch', enabled }));
+    bindSetting(enableLogging, enabled => ({ action: 'setLoggingEnabled', enabled }));
+
     updateStatus(savedThreshold, savedEnabled, savedHomeEnabled, savedWatchEnabled);
     updateControlAvailability(savedEnabled);
     updateAuthState();
@@ -105,81 +113,36 @@ document.addEventListener('DOMContentLoaded', () => {
       chrome.tabs.sendMessage(tab.id, { action: 'getAuthState' }, (response) => {
         if (chrome.runtime.lastError || !response?.authState) return;
         authState = response.authState;
-        chrome.storage.local.get(['filter_threshold'], (result) => {
-          updateStatus(
-            result.filter_threshold || '1month',
-            enableFilter.checked,
-            enableHomeFilter.checked,
-            enableWatchFilter.checked
-          );
-          updateControlAvailability(enableFilter.checked);
-        });
+        updateStatus(thresholdSelect.value, enableFilter.checked, enableHomeFilter.checked, enableWatchFilter.checked);
+        updateControlAvailability(enableFilter.checked);
       });
     });
   }
-  
-  // Threshold selection handler
-  thresholdSelect.addEventListener('change', (e) => {
-    const selectedThreshold = e.target.value;
-    if (selectedThreshold) {
-      chrome.storage.local.set({ filter_threshold: selectedThreshold }, () => {
-        chrome.runtime.sendMessage({
-          action: 'setThreshold',
-          threshold: selectedThreshold
-        }, (response) => {
-          if (response && response.success) {
-            updateStatus(selectedThreshold, enableFilter.checked, enableHomeFilter.checked, enableWatchFilter.checked);
-          }
-        });
-      });
-    }
-  });
-  
-  // Filter toggle handler
-  enableFilter.addEventListener('change', (e) => {
-    const enabled = e.target.checked;
-    chrome.storage.local.set({ filter_enabled: enabled }, () => {
-      chrome.runtime.sendMessage({
-        action: 'setFilterEnabled',
-        enabled: enabled
-      }, (response) => {
-        if (response && response.success) {
-          chrome.storage.local.get(['filter_threshold'], (result) => {
-            updateStatus(result.filter_threshold || '1month', enabled, enableHomeFilter.checked, enableWatchFilter.checked);
-            updateControlAvailability(enabled);
-          });
+
+  function bindSetting(control, createMessage) {
+    const property = control === thresholdSelect ? 'value' : 'checked';
+    let saved = control[property];
+    control.addEventListener('change', () => {
+      const next = control[property];
+      control[property] = saved;
+      if (next === '') return;
+
+      savingSetting = true;
+      settingsError.hidden = true;
+      updateControlAvailability(enableFilter.checked);
+      chrome.runtime.sendMessage(createMessage(next), (response) => {
+        savingSetting = false;
+        if (chrome.runtime.lastError || !response?.success) {
+          settingsError.hidden = false;
+        } else {
+          saved = next;
+          control[property] = saved;
         }
+        updateStatus(thresholdSelect.value, enableFilter.checked, enableHomeFilter.checked, enableWatchFilter.checked);
+        updateControlAvailability(enableFilter.checked);
       });
     });
-  });
-
-  function handlePageToggle(page, enabled) {
-    chrome.runtime.sendMessage({
-      action: 'setPageFilterEnabled',
-      page,
-      enabled
-    }, (response) => {
-      if (response?.success) {
-        chrome.storage.local.get(['filter_threshold'], (result) => {
-          updateStatus(
-            result.filter_threshold || '1month',
-            enableFilter.checked,
-            enableHomeFilter.checked,
-            enableWatchFilter.checked
-          );
-          updateControlAvailability(enableFilter.checked);
-        });
-      }
-    });
   }
-
-  enableHomeFilter.addEventListener('change', (event) => {
-    handlePageToggle('home', event.target.checked);
-  });
-
-  enableWatchFilter.addEventListener('change', (event) => {
-    handlePageToggle('watch', event.target.checked);
-  });
 
   function saveRepeatSettings() {
     if (savingRepeat) return;
@@ -214,30 +177,20 @@ document.addEventListener('DOMContentLoaded', () => {
   enableRepeatFilter.addEventListener('change', saveRepeatSettings);
   repeatThreshold.addEventListener('change', saveRepeatSettings);
 
-  // Logging toggle handler
-  enableLogging.addEventListener('change', (e) => {
-    const enabled = e.target.checked;
-    chrome.storage.local.set({ logging_enabled: enabled }, () => {
-      chrome.runtime.sendMessage({
-        action: 'setLoggingEnabled',
-        enabled: enabled
-      });
-    });
-  });
-  
   function updateControlAvailability(enabled) {
     const requiresSignIn = authState === 'signed-out';
     controlsPanel.classList.toggle('is-disabled', requiresSignIn);
     signinNotice.hidden = !requiresSignIn;
-    thresholdSelect.disabled = requiresSignIn;
-    enableFilter.disabled = requiresSignIn;
+    thresholdSelect.disabled = requiresSignIn || savingSetting;
+    enableFilter.disabled = requiresSignIn || savingSetting;
+    enableLogging.disabled = savingSetting;
     pageToggleGroup.classList.toggle('is-disabled', !enabled || requiresSignIn);
-    enableHomeFilter.disabled = !enabled || requiresSignIn;
-    enableWatchFilter.disabled = !enabled || requiresSignIn;
+    enableHomeFilter.disabled = !enabled || requiresSignIn || savingSetting;
+    enableWatchFilter.disabled = !enabled || requiresSignIn || savingSetting;
     const repeatUnavailable = !enabled || !enableHomeFilter.checked || requiresSignIn;
     repeatControls.classList.toggle('is-disabled', repeatUnavailable);
-    enableRepeatFilter.disabled = repeatUnavailable || savingRepeat;
-    repeatThreshold.disabled = repeatUnavailable || savingRepeat || !enableRepeatFilter.checked;
+    enableRepeatFilter.disabled = repeatUnavailable || savingSetting || savingRepeat;
+    repeatThreshold.disabled = repeatUnavailable || savingSetting || savingRepeat || !enableRepeatFilter.checked;
   }
 
   function updateStatus(threshold, enabled, homeEnabled, watchEnabled) {

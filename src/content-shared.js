@@ -57,18 +57,26 @@
     };
   }
 
-  function findAgeInElement(element, selectors = []) {
-    const ariaAge = findAgeInText(element.getAttribute('aria-label') || '');
-    if (ariaAge) return ariaAge;
-
+  function findAgeInElement(element, selectors = [], extractTitle) {
     for (const selector of selectors) {
       for (const node of element.querySelectorAll(selector)) {
-        const age = findAgeInText(node.getAttribute('aria-label') || node.textContent || '');
+        const age = findAgeInText(node.getAttribute('aria-label')) || findAgeInText(node.textContent);
         if (age) return age;
       }
     }
 
-    return findAgeInText(element.innerText || element.textContent || '');
+    // A card's title can itself contain a date. Only accept a standalone age
+    // in the metadata portion of a composite accessibility label.
+    const label = element.getAttribute('aria-label');
+    if (!label) return selectors.length ? null : findAgeInText(element.textContent);
+    const title = extractTitle?.(element);
+    const parts = (title && label.startsWith(title) ? label.slice(title.length) : label).split(/[,•·]/);
+    if (parts.length > 1) parts.shift();
+    for (const part of parts) {
+      const age = findAgeInText(part);
+      if (age && age.text === part.trim()) return age;
+    }
+    return null;
   }
 
   function getVideoId(element) {
@@ -121,6 +129,7 @@
 
   function createRuntime(adapter, filterState, homeVisit = null) {
     const processedVideos = homeVisit?.processed || new Set();
+    const cardsById = new Map();
     const queuedVideos = new Set();
     const queue = [];
     const pageUrl = window.location.href;
@@ -173,7 +182,9 @@
         if (chrome.runtime.lastError || !response?.success || response.visitId !== homeVisit.id || homeVisit.closed) return;
         if (!Number.isSafeInteger(response.count) || response.count < 1) return;
         homeVisit.counts.set(videoId, response.count);
-        if (isActive()) apply();
+        if (!repeatCount(videoId)) return;
+        const current = findCurrentElement(videoId);
+        if (current) evaluateCard(current, videoId);
       });
     }
 
@@ -357,53 +368,65 @@
     }
 
     function findCurrentElement(videoId) {
-      if (!videoId) return null;
+      const matches = (element) => element && adapter.isEligible(element) &&
+        isProcessableElement(element) && getVideoId(element) === videoId;
+      const current = cardsById.get(videoId);
+      if (matches(current)) return current;
       for (const candidate of adapter.findCandidates(document)) {
         const element = adapter.normalizeCandidate(candidate);
-        if (element && adapter.isEligible(element) && isProcessableElement(element) && getVideoId(element) === videoId) {
+        if (matches(element)) {
+          cardsById.set(videoId, element);
           return element;
         }
       }
       return null;
     }
 
+    function evaluateCard(element, videoId) {
+      const previousId = element.getAttribute(attribute('video-id'));
+      if (previousId && videoId !== previousId) {
+        element.removeAttribute(attribute('processed'));
+      }
+      element.setAttribute(attribute('video-id'), videoId);
+
+      if (processedVideos.has(videoId)) {
+        element.setAttribute(attribute('processed'), 'done');
+        return;
+      }
+
+      const state = element.getAttribute(attribute('processed'));
+      if (['queued', 'done', 'failed'].includes(state)) return;
+      if (state === 'checked' && !repeatCount(videoId)) return;
+      if (detectedCards.get(element) !== videoId) {
+        detectedCards.set(element, videoId);
+        stats.detected++;
+        updateBadge();
+      }
+      element.setAttribute(attribute('processed'), 'detected');
+
+      const decision = videoDecision(element, videoId);
+      if (decision) {
+        queueAction(element, decision, videoId);
+      } else if (adapter.extractAge(element)) {
+        element.setAttribute(attribute('processed'), 'checked');
+      }
+    }
+
     function apply() {
       if (!isActive()) return;
       prepareExposureTracking();
 
+      cardsById.clear();
       for (const candidate of adapter.findCandidates(document)) {
         const element = adapter.normalizeCandidate(candidate);
         if (!element || !adapter.isEligible(element)) continue;
         if (!isProcessableElement(element)) continue;
         const videoId = getVideoId(element);
-        const previousId = element.getAttribute(attribute('video-id'));
-        if (videoId && previousId && videoId !== previousId) {
-          element.removeAttribute(attribute('processed'));
-        }
-        if (videoId) element.setAttribute(attribute('video-id'), videoId);
+        if (!videoId) continue;
         exposureObserver?.observe(element);
-
-        if (videoId && processedVideos.has(videoId)) {
-          element.setAttribute(attribute('processed'), 'done');
-          continue;
-        }
-
-        const state = element.getAttribute(attribute('processed'));
-        if (['queued', 'done', 'failed'].includes(state)) continue;
-        if (state === 'checked' && !repeatCount(videoId)) continue;
-        if (!detectedCards.has(element) || detectedCards.get(element) !== videoId) {
-          detectedCards.set(element, videoId);
-          stats.detected++;
-          updateBadge();
-        }
-        element.setAttribute(attribute('processed'), 'detected');
-
-        const decision = videoDecision(element, videoId);
-        if (decision) {
-          queueAction(element, decision, videoId);
-        } else if (adapter.extractAge(element)) {
-          element.setAttribute(attribute('processed'), 'checked');
-        }
+        if (cardsById.has(videoId)) continue;
+        cardsById.set(videoId, element);
+        evaluateCard(element, videoId);
       }
       exposureObserver?.refresh();
     }
@@ -443,6 +466,7 @@
       }
       queue.length = 0;
       queuedVideos.clear();
+      cardsById.clear();
       debugLog('Stopped');
     }
 

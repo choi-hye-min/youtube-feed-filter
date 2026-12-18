@@ -84,7 +84,8 @@
     }
 
     const adapter = getAdapter();
-    const repeatSettings = `${filterState.repeatEnabled}:${filterState.repeatThreshold}`;
+    const repeatSettings = adapter?.key === 'home'
+      ? `${filterState.repeatEnabled}:${filterState.repeatThreshold}` : null;
     if (adapter?.key === activePageKey && activePageUrl === window.location.href && activeThreshold === filterState.threshold && activeRepeatSettings === repeatSettings) {
       runtime?.apply();
       return;

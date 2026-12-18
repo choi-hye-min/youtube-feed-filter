@@ -130,6 +130,15 @@ test('threshold changes stop and reset the old runtime before reevaluating', () 
   assert.deepEqual(harness.runtimes[1].calls, ['start', 'apply']);
 });
 
+test('home repeat changes leave pending watch actions running', () => {
+  const h = startHarness({ url: 'https://www.youtube.com/watch?v=one' });
+  h.applyState({ repeatEnabled: true, repeatThreshold: 3 });
+  h.applyState({ repeatThreshold: 5 });
+  h.applyState({ repeatEnabled: false });
+  assert.equal(h.runtimes.length, 1);
+  assert.equal(h.runtimes[0].calls.includes('stop'), false);
+});
+
 test('popup authentication polling also stops a runtime after sign-out', () => {
   const harness = startHarness();
   harness.setAuth('signed-out');

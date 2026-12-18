@@ -117,6 +117,26 @@ test('repeat settings validate both fields and broadcast only after a successful
   assert.equal(h.broadcasts.length, 2);
 });
 
+test('other settings acknowledge and broadcast only committed changes', async () => {
+  for (const [request, key, value] of [
+    [{ action: 'setThreshold', threshold: '1week' }, 'threshold', '1week'],
+    [{ action: 'setFilterEnabled', enabled: false }, 'enabled', false],
+    [{ action: 'setPageFilterEnabled', page: 'home', enabled: false }, 'homeEnabled', false],
+    [{ action: 'setPageFilterEnabled', page: 'watch', enabled: false }, 'watchEnabled', false],
+    [{ action: 'setLoggingEnabled', enabled: true }, 'loggingEnabled', true]
+  ]) {
+    const h = harness();
+    const before = await h.send({ action: 'getState' });
+    h.failWrite();
+    assert.deepEqual(await h.send(request), { success: false, error: 'storage_error' });
+    assert.deepEqual(await h.send({ action: 'getState' }), before);
+    assert.deepEqual(h.broadcasts, []);
+    assert.deepEqual(await h.send(request), { success: true });
+    assert.equal((await h.send({ action: 'getState' }))[key], value);
+    assert.deepEqual(h.broadcasts, [{ tabId: 1, action: 'applyFilter' }, { tabId: 2, action: 'applyFilter' }]);
+  }
+});
+
 test('missing visits do not reset the cumulative count and a visit records a video once', async () => {
   const h = harness();
   await h.begin('visit-1');

@@ -108,3 +108,19 @@ recycling, failure handling, unrelated focus delegation and result reuse. Signed
 and browser-restart behavior were covered by fixtures; no account sign-out or browser
 restart was performed for the live run. Live observations are evidence for the tested
 YouTube version, not a guarantee against future changes to its internal commands.
+
+## Chrome verification — 2026-12-18
+
+The user reloaded the unpacked extension with the updated code before the version
+change from 2.0.0 to 2.0.1. No filtering settings were changed during the live run.
+
+- On signed-in Korean YouTube home, 7 distinct hidden results showed upload reasons
+  and Undo controls. All 4 sponsored slots were excluded. The snapshot contained
+  16 checked cards, 1 detected card and 7 completed cards, with no missing video IDs.
+- Watch Page was OFF. After navigating from home and reloading the watch page,
+  20 recommendations had video links and upload metadata. None had filtering markers.
+  No extension errors appeared in the captured home or watch console logs.
+- A separate Chrome fixture with Korean and English cards used simulated feedback and
+  storage. Home detected 6 and skipped 3, including one repeat. With Watch Page ON,
+  watch detected 6 and skipped 2 without recording home appearances. A simulated
+  failed popup save retained the previous value and a successful retry cleared the error.

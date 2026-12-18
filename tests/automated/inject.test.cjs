@@ -354,6 +354,54 @@ test('keeps looking through existing data sources when outer card data has no co
   }
 });
 
+test('skips stale renderer commands and uses the matching view-model signal', async () => {
+  const h = harness();
+  h.card.data = { videoId: 'previous', ...menuData() };
+  const current = menuData();
+  const command = { feedbackEndpoint: { feedbackToken: 'current' } };
+  current.menu.items[0].serviceEndpoint = command;
+  h.card.rawProps = { data: () => ({ contentId: 'target', ...current }) };
+  h.setResolver(() => h.card.append(h.node('result')));
+  h.request();
+  await h.advance();
+  assert.deepEqual(h.commands, [command]);
+  assert.equal(h.responses[0].success, true);
+  h.assertRestored();
+});
+
+test('rejects stale IDs in nested renderers or feedback endpoints without submitting', async () => {
+  const stale = { feedbackEndpoint: { videoId: 'previous' } };
+  const batch = { commandExecutorCommand: { commands: [feedback, stale] } };
+  for (const data of [
+    { videoRenderer: { videoId: 'previous', ...menuData() } },
+    { content: { lockupViewModel: { contentId: 'previous', ...menuData() } } },
+    { videoId: 'target', title: 'Not interested', serviceEndpoint: stale },
+    { videoId: 'target', title: 'Not interested', serviceEndpoint: batch }
+  ]) {
+    const h = harness();
+    h.card.data = data;
+    h.request();
+    await h.advance();
+    assert.deepEqual(h.commands, []);
+    assert.equal(h.responses[0].method, 'stale_target');
+    h.assertRestored();
+  }
+});
+
+test('rechecks the target after reading view-model signals', async () => {
+  const h = harness();
+  h.card.data = null;
+  h.card.rawProps = { data: () => {
+    h.link.href = 'https://www.youtube.com/watch?v=replacement';
+    return menuData();
+  } };
+  h.request();
+  await h.advance();
+  assert.deepEqual(h.commands, []);
+  assert.equal(h.responses[0].method, 'stale_target');
+  h.assertRestored();
+});
+
 test('missing or non-callable resolvers never fall back to menu clicks', async () => {
   for (const resolver of [undefined, null, {}]) {
     const h = harness();

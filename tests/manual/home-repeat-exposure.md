@@ -49,6 +49,8 @@ chrome.storage.local.get('home_exposure_history').then(console.log);
 5. Check the popup at normal zoom: labels, number input, disabled states, error text, and keyboard
    focus must fit within the popup without clipping. Capture the updated popup and hidden reason.
 6. Check the browser console for extension errors after navigation and settings changes.
+7. Change Home appearances or N while a `/watch` action is pending. Confirm the action continues
+   without a second submission and no home exposure is recorded for that recommendation.
 
 ## Verification record
 

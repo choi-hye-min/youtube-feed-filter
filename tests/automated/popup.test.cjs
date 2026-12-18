@@ -156,6 +156,53 @@ test('debug logging changes notify the background without changing filtering con
   }
 });
 
+test('only the background writes regular settings and a failed save restores the last saved value', () => {
+  for (const [id, property, saved, next] of [
+    ['threshold-select', 'value', '1week', '3months'],
+    ['enable-filter', 'checked', true, false],
+    ['enable-home-filter', 'checked', true, false],
+    ['enable-watch-filter', 'checked', true, false],
+    ['enable-logging', 'checked', false, true]
+  ]) {
+    const h = harness({ storage: { filter_threshold: '1week' } });
+    const control = h.field(id);
+    const send = h.runtime.sendMessage;
+    h.runtime.sendMessage = (message, callback) => callback({ success: false, error: 'storage_error' });
+    control[property] = next;
+    control.change();
+    h.poll();
+    assert.equal(control[property], saved, id);
+    assert.equal(h.field('settings-error').hidden, false);
+    assert.equal(h.field('status').textContent, 'Main + Watch · 1 Week+');
+
+    h.runtime.sendMessage = send;
+    control[property] = next;
+    control.change();
+    assert.equal(h.field('settings-error').hidden, true);
+    assert.equal(control[property], next);
+    assert.equal(h.writes.length, 0, id);
+  }
+});
+
+test('a lost reply restores the latest confirmed setting even across authentication polls', () => {
+  const h = harness();
+  const control = h.field('threshold-select');
+  control.value = '2weeks';
+  control.change();
+  let reply;
+  h.runtime.sendMessage = (message, callback) => { reply = callback; };
+  control.value = '1day';
+  control.change();
+  h.poll();
+  assert.equal(control.disabled, true);
+  assert.equal(h.field('status').textContent, 'Main + Watch · 2 Weeks+');
+  h.runtime.lastError = { message: 'Service worker unavailable' };
+  reply();
+  assert.equal(control.value, '2weeks');
+  assert.equal(control.disabled, false);
+  assert.equal(h.field('settings-error').hidden, false);
+});
+
 test('polling displays current counters and pauses controls after sign-out', () => {
   const stats = { detected: 10, skipped: 2 };
   const h = harness({ stats });

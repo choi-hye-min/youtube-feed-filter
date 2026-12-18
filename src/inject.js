@@ -11,14 +11,29 @@
     element && element.isConnected && element.getClientRects().length > 0
   );
 
-  function findFeedbackCommand(obj, depth = 0) {
-    if (!obj || typeof obj !== 'object' || depth > 30) return null;
-    if (obj.feedbackEndpoint || obj.feedbackCommand) return obj;
-    if (obj.commandExecutorCommand?.commands?.some((command) => findFeedbackCommand(command, depth + 1))) {
-      return obj;
+  function matchesTarget(obj, action) {
+    if ((obj.videoId && obj.videoId !== action.targetVideoId) ||
+        (obj.contentId && obj.contentId !== action.targetVideoId)) {
+      action.staleData = true;
+      return false;
+    }
+    return true;
+  }
+
+  function findFeedbackCommand(obj, action, depth = 0) {
+    if (!obj || typeof obj !== 'object' || depth > 30 || !matchesTarget(obj, action)) return null;
+    const feedback = obj.feedbackEndpoint || obj.feedbackCommand;
+    if (feedback) return matchesTarget(feedback, action) ? obj : null;
+    const commands = obj.commandExecutorCommand?.commands;
+    if (commands) {
+      // YouTube executes the whole batch, so check even the entries after the first feedback.
+      const batch = { targetVideoId: action.targetVideoId };
+      const results = commands.map((command) => findFeedbackCommand(command, batch, depth + 1));
+      if (batch.staleData) action.staleData = true;
+      else if (results.some(Boolean)) return obj;
     }
     for (const key of ['serviceEndpoint', 'command', 'onTap', 'innertubeCommand', 'rendererContext', 'commandContext']) {
-      const command = findFeedbackCommand(obj[key], depth + 1);
+      const command = findFeedbackCommand(obj[key], action, depth + 1);
       if (command) return command;
     }
     return null;
@@ -27,9 +42,9 @@
   /**
    * Helper: Recursive search for the feedback endpoint in data
    */
-  function findNotInterestedEndpoint(obj, depth = 0) {
+  function findNotInterestedEndpoint(obj, action, depth = 0) {
     if (!obj || depth > 30) return null;
-    if (typeof obj !== 'object') return null;
+    if (typeof obj !== 'object' || !matchesTarget(obj, action)) return null;
 
     // Only an explicit label or the specific icon identifies this feedback action.
     const isNotInterestedIcon = obj.icon?.iconType === 'NOT_INTERESTED' ||
@@ -40,7 +55,7 @@
       obj.accessibilityText || ''
     ).toString();
     if (/^(관심없음|Notinterested|興味なし|不感兴趣)$/i.test(label.replace(/\s/g, '')) || isNotInterestedIcon) {
-      const command = findFeedbackCommand(obj);
+      const command = findFeedbackCommand(obj, action);
       if (command) return command;
     }
 
@@ -56,7 +71,7 @@
 
     for (const key of priorityKeys) {
       if (obj[key] && typeof obj[key] === 'object') {
-        const result = findNotInterestedEndpoint(obj[key], depth + 1);
+        const result = findNotInterestedEndpoint(obj[key], action, depth + 1);
         if (result) return result;
       }
     }
@@ -64,7 +79,7 @@
     // Fallback: search all other keys
     for (const key in obj) {
       if (Object.prototype.hasOwnProperty.call(obj, key) && !priorityKeys.includes(key) && obj[key] && typeof obj[key] === 'object') {
-        const result = findNotInterestedEndpoint(obj[key], depth + 1);
+        const result = findNotInterestedEndpoint(obj[key], action, depth + 1);
         if (result) return result;
       }
     }
@@ -276,12 +291,12 @@
         for (const source of [candidate.data, candidate.__data?.data, candidate.__data,
           candidate.rawProps?.data, candidate.componentProps?.data]) {
           const data = typeof source === 'function' ? source() : source;
-          command = findNotInterestedEndpoint(data);
+          command = findNotInterestedEndpoint(data, action);
           if (command) break;
         }
         if (command) break;
       }
-      if (!command) throw actionFailure('missing_command');
+      if (!command) throw actionFailure(action.staleData ? 'stale_target' : 'missing_command');
 
       const ytdApp = document.querySelector('ytd-app');
       const resolver = [ytdApp?.resolveCommand, ytdApp?.resolve, ytdApp?.handleCommandWithCommandHandler]
@@ -291,9 +306,10 @@
         throw actionFailure('menu_busy');
       }
 
+      const target = videoElement.querySelector('yt-lockup-metadata-view-model button, ytd-menu-renderer button') || videoElement;
+      assertCurrent(action);
       try {
-        Promise.resolve(resolveWithoutMovingPage(ytdApp, resolver, command,
-          videoElement.querySelector('yt-lockup-metadata-view-model button, ytd-menu-renderer button') || videoElement)).catch(() => {
+        Promise.resolve(resolveWithoutMovingPage(ytdApp, resolver, command, target)).catch(() => {
           action.controller.abort(actionFailure('command_failed'));
         });
       } catch {

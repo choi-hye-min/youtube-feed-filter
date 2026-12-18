@@ -1,6 +1,6 @@
 # YouTube Feed Filter (유튜브 피드 필터)
 
-Current extension version: **2.0.0**
+Current extension version: **2.0.1**
 
 Automatically mark YouTube recommendations as "Not interested" based on upload age or cumulative appearances on the home feed, then show the reason and video title in YouTube's hidden-video message.
 업로드 날짜 또는 홈 피드의 누적 노출 횟수를 기준으로 추천 영상을 자동으로 "관심없음" 처리하고, YouTube의 숨김 안내 문구에 처리 사유와 제목을 표시합니다.
@@ -9,8 +9,8 @@ Automatically mark YouTube recommendations as "Not interested" based on upload a
 | 개선 기능 | 상세 내용 |
 | :--- | :--- |
 | **반복 노출 영상 필터** | 홈에서 실제 화면에 보인 영상을 방문당 한 번 집계하고, 사용자가 설정한 누적 N회에 도달하면 관심 없음 처리. 중간 미노출이나 날짜 경과로 횟수를 초기화하지 않음 |
-| **실행 제어 및 대상 검증** | 저장 설정과 로그인 확인 후 시작하며, 중단·페이지 이동 시 대기 작업을 취소하고 실행 직전 영상 ID와 최신 시간 기준을 다시 확인 |
-| **설정 변경 즉시 반영** | 시간 기준 변경 시 미완료 카드를 재평가하고, Debug Logging 변경을 열린 탭에 즉시 반영 |
+| **실행 제어 및 대상 검증** | 업로드 시점을 읽을 때 제목 속 날짜를 제외하고, 카드와 명령의 영상 ID가 다르면 해당 명령을 건너뜁니다. 같은 영상이 중첩된 카드에서 처리에 실패해도 중복 요청하지 않습니다. |
+| **설정 변경 즉시 반영** | 저장에 성공한 변경만 열린 탭에 반영합니다. 홈 반복 설정을 바꿔도 시청 페이지의 진행 중인 작업은 유지합니다. |
 | **최신 추천 카드 지원** | 새 카드의 관심없음 명령과 YouTube 실행 경로를 지원하고, 제목 영역을 우선 읽어 재생 시간이 제목에 섞이지 않도록 표시 |
 | <subSmall>**메뉴 간섭 방지**</subSmall> | <subSmall>카드 메뉴를 자동으로 열거나 닫지 않고 관심없음 명령을 실행하며, 사용자가 연 메뉴가 있으면 처리를 보류</subSmall> |
 | <subSmall>**스크롤·포커스 보호**</subSmall> | <subSmall>명령의 동기 실행 중 화면 이동과 자동 처리된 숨김 결과의 뒤늦은 포커스·스크롤 요청을 차단. 사용자가 결과를 직접 조작하면 해당 결과의 보호를 해제하며 과거 위치로 되돌리지 않음</subSmall> |
@@ -47,12 +47,13 @@ Automatically mark YouTube recommendations as "Not interested" based on upload a
 - **Confirmed Results**: Only actions that produce YouTube's hidden-video result for the target card increment the skipped count. This confirms the page result, not server-side persistence.
 - **Hidden Reason Message**: Replaces YouTube's `Video removed`, `Video hidden`, or `동영상 숨김` result text with `[upload age]` and the video title, preserving Undo and feedback controls. Prefers the title heading over accessibility labels that include playback duration.
 - **Home Feed Refresh Reset**: Re-evaluates refreshed home-feed recommendations after in-page navigation.
-- **Real-time Statistics**: View compact Detected and Skipped counters above the threshold control.
+- **Real-time Statistics**: Detected counts a card once its video ID is available. Skipped counts confirmed results. Both pages exclude sponsored ad slots.
 - **Icon Badge Counts**: Shows only the Skipped count on the extension icon.
 - **YouTube Dark Theme Popup UI**: Manage settings from a token-based popup designed around YouTube dark surfaces, borders, text colors, and brand red accents.
 - **Sequential Processing**: Processes feedback actions one at a time, including across runtime restarts. Filtering waits while a user menu is open and never closes it automatically.
 - **Browsing Controls**: Blocks automatic focus and scroll-into-view requests from the extension's hidden results while focus is elsewhere. Direct pointer or keyboard interaction with a result releases its protection so its controls remain usable. Does not restore an earlier scroll position or focus after waiting for feedback.
-- **Safe Settings Changes**: Waits for saved settings and sign-in before starting, re-evaluates unfinished cards when the threshold changes, and checks the video ID and latest threshold immediately before each action.
+- **Safe Settings Changes**: The popup shows the last confirmed value and an error if a save cannot be confirmed. Changing Home appearances leaves pending Watch actions running.
+- **Target Checks**: The filter reads upload metadata first and excludes dates in titles. It skips commands with conflicting video IDs and avoids resubmitting failed actions through nested cards.
 - **Locale Support**: Fully supports both English and Korean YouTube interfaces.
 - **Debug Logging**: Toggle expected feedback diagnostics on/off via the popup UI for troubleshooting.
 
@@ -115,12 +116,13 @@ After that, `git push` is blocked when source, protocol, or spec files change wi
 - **성공 결과만 반영**: 대상 카드에 YouTube의 숨김 결과가 나타난 경우에만 Skipped 통계에 반영합니다. 페이지 결과를 확인하며 서버 저장 완료까지 보장하지는 않습니다.
 - **숨김 사유 표시**: YouTube의 `동영상 숨김`·`Video removed`·`Video hidden` 결과 문구를 `[업로드 시점]`과 영상 제목으로 변경하고 실행취소·피드백 버튼을 유지합니다. 재생 시간이 포함된 접근성 안내보다 제목 영역을 우선 읽습니다.
 - **홈 피드 갱신 재검사**: 유튜브 로고 클릭 등 페이지 내 이동으로 홈 피드가 갱신되면 새 추천 영상을 다시 검사합니다.
-- **실시간 통계**: 시간 기준 설정 위에서 간결한 Detected 및 Skipped 통계를 확인할 수 있습니다.
+- **실시간 통계**: 영상 ID가 확인된 카드부터 Detected에 집계하고, 숨김 결과가 확인되면 Skipped에 반영합니다. 홈과 시청 페이지 모두 광고 슬롯을 제외합니다.
 - **아이콘 배지 통계**: 확장 프로그램 아이콘에 Skipped 값만 표시합니다.
 - **유튜브 다크 테마 팝업 UI**: 유튜브 다크 테마의 배경, 표면, 테두리, 텍스트 색상, 브랜드 레드 포인트를 디자인 토큰으로 정의해 적용했습니다.
 - **순차 처리**: 런타임 재시작 중에도 feedback 작업을 한 번에 하나씩 처리합니다. 사용자가 연 메뉴가 있으면 보류하며 메뉴를 자동으로 닫지 않습니다.
 - **탐색 상태 유지**: 다른 영역에 포커스가 있으면 자동 처리된 숨김 결과가 포커스를 가져가거나 화면을 그 결과로 이동시키는 요청을 차단합니다. 사용자가 결과를 직접 클릭하거나 키보드로 접근하면 해당 결과의 보호를 해제합니다. 결과 대기 후 과거 스크롤 위치나 포커스를 복원하지 않습니다.
-- **설정 변경 처리**: 저장 설정과 로그인을 확인한 뒤 시작하며, 시간 기준 변경 시 미완료 카드를 재평가하고 요청 직전 영상 ID와 최신 기준을 다시 확인합니다.
+- **설정 변경 처리**: 저장 여부를 확인할 수 없으면 팝업에 오류와 마지막으로 확인한 값을 표시합니다. 홈 반복 설정을 변경해도 진행 중인 시청 페이지 작업은 유지합니다.
+- **처리 대상 확인**: 제목 속 날짜를 제외하고 업로드 정보를 우선 확인합니다. 영상 ID가 다른 명령은 건너뛰며, 처리에 실패한 카드는 중첩된 요소를 통해 중복 요청하지 않습니다.
 - **다국어 지원**: 유튜브의 영어 및 한국어 인터페이스를 완벽하게 지원합니다.
 - **로그 제어**: 팝업 UI에서 예상 가능한 feedback 진단 로그 출력 여부를 간편하게 설정할 수 있습니다.
 
@@ -178,7 +180,7 @@ node tools/check-extension.cjs
 node --test tests/automated/*.test.cjs
 ```
 
-The regression tests cover initialization, settings changes, cancellation, recycled cards, feedback selection without menu clicks, synchronous focus/scroll protection, hidden-result confirmation, visible home exposures, cumulative storage, worker restarts, and popup controls using DOM fixtures. Run the browser scenarios in `tests/manual/` against English and Korean YouTube as well. GitHub Actions runs the checks for pushes, pull requests, and releases. Release tags must match the manifest version, for example `release-v2.0.0`.
+The regression tests cover initialization, settings changes, cancellation, recycled cards, feedback selection without menu clicks, synchronous focus/scroll protection, hidden-result confirmation, visible home exposures, cumulative storage, worker restarts, and popup controls using DOM fixtures. Run the browser scenarios in `tests/manual/` against English and Korean YouTube as well. GitHub Actions runs the checks for pushes, pull requests, and releases. Release tags must match the manifest version, for example `release-v2.0.1`.
 
 Command discovery reads legacy renderer data and current view-model `rawProps.data` / `componentProps.data` values, including signal functions. When `resolveCommand` and `resolve` are unavailable, it uses `handleCommandWithCommandHandler` with the card's menu button as context, or the card itself if that button is absent. It does not click that button or open its menu.
 

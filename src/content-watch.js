@@ -13,13 +13,16 @@
     matchesPath: (path) => path === '/watch',
     findCandidates: (root) => root.querySelectorAll(candidateSelector),
     normalizeCandidate: (element) => element,
-    isEligible: (element) => Boolean(element.closest(relatedSelector)),
+    isEligible: (element) => Boolean(element.closest(relatedSelector)) &&
+      !element.closest('ytd-ad-slot-renderer') && !element.querySelector('ytd-ad-slot-renderer'),
     extractAge: (element) => Shared.findAgeInElement(element, [
       'yt-content-metadata-view-model [aria-label*="전"]',
       'yt-content-metadata-view-model [aria-label*="ago"]',
       '.ytContentMetadataViewModelMetadataRow [aria-label]',
+      'yt-content-metadata-view-model span',
+      '.ytContentMetadataViewModelMetadataRow span',
       '#metadata-line span'
-    ]),
+    ], window.YouTubeSkipWatch.extractTitle),
     extractTitle: (element) => Shared.firstText(element, [
       '.ytLockupMetadataViewModelHeadingReset[title]',
       '.ytLockupMetadataViewModelTitle',

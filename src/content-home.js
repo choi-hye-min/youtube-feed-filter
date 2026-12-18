@@ -90,9 +90,9 @@
     extractAge: (element) => Shared.findAgeInElement(element, [
       '#metadata-line span',
       'yt-content-metadata-view-model [aria-label]',
-      'span',
-      'yt-formatted-string'
-    ]),
+      'yt-content-metadata-view-model span',
+      '.ytContentMetadataViewModelMetadataRow span'
+    ], window.YouTubeSkipHome.extractTitle),
     extractTitle: (element) => Shared.firstText(element, [
       '#video-title',
       '#video-title-link',

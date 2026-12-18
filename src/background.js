@@ -119,6 +119,18 @@ function notifyYouTubeTabs() {
   });
 }
 
+function saveSettings(values, sendResponse) {
+  chrome.storage.local.set(values, () => {
+    if (chrome.runtime.lastError) {
+      sendResponse({ success: false, error: 'storage_error' });
+      return;
+    }
+    notifyYouTubeTabs();
+    sendResponse({ success: true });
+  });
+  return true;
+}
+
 // Threshold value definitions (in milliseconds)
 const THRESHOLD_PRESETS = {
   '1day': 1 * 24 * 60 * 60 * 1000,
@@ -185,37 +197,18 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     }, sendResponse);
   } else if (request.action === 'setThreshold') {
     console.log('[youtube_skip] Background: Setting threshold to', request.threshold);
-    chrome.storage.local.set({ [STORAGE_KEYS.THRESHOLD]: request.threshold }, () => {
-      // Notify content scripts to re-evaluate
-      notifyYouTubeTabs();
-      sendResponse({ success: true });
-    });
-    return true; // Asynchronous
+    return saveSettings({ [STORAGE_KEYS.THRESHOLD]: request.threshold }, sendResponse);
   } else if (request.action === 'setFilterEnabled') {
     console.log('[youtube_skip] Background: Setting filter enabled to', request.enabled);
-    chrome.storage.local.set({ [STORAGE_KEYS.ENABLED]: request.enabled }, () => {
-      // Notify content scripts
-      notifyYouTubeTabs();
-      sendResponse({ success: true });
-    });
-    return true; // Asynchronous
+    return saveSettings({ [STORAGE_KEYS.ENABLED]: request.enabled }, sendResponse);
   } else if (request.action === 'setPageFilterEnabled') {
     const storageKey = request.page === 'watch'
       ? STORAGE_KEYS.WATCH_ENABLED
       : STORAGE_KEYS.HOME_ENABLED;
-    chrome.storage.local.set({ [storageKey]: request.enabled }, () => {
-      notifyYouTubeTabs();
-      sendResponse({ success: true });
-    });
-    return true;
+    return saveSettings({ [storageKey]: request.enabled }, sendResponse);
   } else if (request.action === 'setLoggingEnabled') {
     console.log('[youtube_skip] Background: Setting logging enabled to', request.enabled);
-    chrome.storage.local.set({ [STORAGE_KEYS.LOGGING]: request.enabled }, () => {
-      // Notify content scripts
-      notifyYouTubeTabs();
-      sendResponse({ success: true });
-    });
-    return true; // Asynchronous
+    return saveSettings({ [STORAGE_KEYS.LOGGING]: request.enabled }, sendResponse);
   } else if (request.action === 'getState') {
     chrome.storage.local.get(STATE_STORAGE_KEYS, (result) => {
       const state = {

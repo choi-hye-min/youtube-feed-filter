@@ -16,6 +16,7 @@ function element(text = '', ariaLabel = '', children = []) {
   return {
     textContent: text,
     getAttribute: (name) => name === 'aria-label' ? ariaLabel : null,
+    querySelector: () => null,
     querySelectorAll: () => children
   };
 }
@@ -61,6 +62,36 @@ test('card and metadata accessibility labels are read, with metadata preferred o
   assert.equal(findAgeInElement(element('', '', [element('6 months ago')]), ['#metadata-line span'])?.ms, 180 * day);
 });
 
+test('home and watch never use a date in the title as the upload age', () => {
+  for (const adapter of [window.YouTubeSkipHome, window.YouTubeSkipWatch]) {
+    for (const [title, age, live] of [
+      ['10년 전 나의 모습', '1일 전', '실시간'],
+      ['What I looked like 10 years ago', '1 day ago', 'LIVE']
+    ]) {
+      const card = element(`${title}\n${age}`, `${title}, ${age}, 100 views`);
+      card.querySelectorAll = selector => selector === '#metadata-line span' ? [element(age)] : [];
+      assert.equal(adapter.extractAge(card)?.ms, day, adapter.key);
+      const stream = element(`${title}\n${live}`, `${title}, ${live}`);
+      stream.querySelectorAll = selector => selector === 'span' ? [element(title)] : [];
+      assert.equal(adapter.extractAge(stream), null, adapter.key);
+      assert.equal(adapter.extractAge(element(title)), null, adapter.key);
+      assert.equal(adapter.extractAge(element('10 years ago\nLIVE', '10 years ago, LIVE')), null);
+    }
+  }
+});
+
+test('a date that occupies a whole title or a comma-separated part of it is not metadata', () => {
+  for (const adapter of [window.YouTubeSkipHome, window.YouTubeSkipWatch]) {
+    for (const title of ['10 years ago', '나의 기록, 10년 전']) {
+      const card = element(title, title);
+      card.querySelector = selector => selector === '#video-title' ? element(title) : null;
+      assert.equal(adapter.extractAge(card), null);
+      card.getAttribute = () => `${title}, 1 day ago, 100 views`;
+      assert.equal(adapter.extractAge(card)?.ms, day);
+    }
+  }
+});
+
 test('home and watch titles use the heading title without the accessible playback duration', () => {
   for (const [title, ariaLabel] of [
     ['클로드 사용법', '클로드 사용법 24분'],
@@ -95,7 +126,7 @@ test('home and watch retain legacy title and accessible-link fallbacks without a
   }
 });
 
-test('home excludes sponsored ad slots at both outer-card and nested-renderer levels without excluding ordinary recommendations', () => {
+test('home and watch exclude ad slots at both outer-card and nested-renderer levels', () => {
   function node(tagName, parent = null, id = '') {
     const current = {
       tagName: tagName.toUpperCase(), parentElement: parent, children: [],
@@ -136,4 +167,10 @@ test('home excludes sponsored ad slots at both outer-card and nested-renderer le
     assert.equal(adapter.isEligible(adapter.normalizeCandidate(candidate)), true, `normalized ${candidate.tagName}`);
   }
   assert.equal(adapter.isEligible(watchVideo), false);
+  const watch = window.YouTubeSkipWatch;
+  const watchSponsor = node('ytd-compact-video-renderer', secondary);
+  const watchAd = node('yt-lockup-view-model', node('ytd-ad-slot-renderer', watchSponsor));
+  assert.equal(watch.isEligible(watchVideo), true);
+  assert.equal(watch.isEligible(watchSponsor), false);
+  assert.equal(watch.isEligible(watchAd), false);
 });

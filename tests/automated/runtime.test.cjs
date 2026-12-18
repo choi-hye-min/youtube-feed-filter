@@ -58,7 +58,7 @@ function harness(cards, { repeat = false, counts = {}, page = 'home' } = {}) {
   vm.runInNewContext(source, {
     window, document, chrome: { runtime: { sendMessage(message, callback) {
       if (message.action !== 'updateBadge') messages.push({ message, callback });
-    } } }, URL, console,
+    } } }, URL, console, Date: { now: () => now },
     CustomEvent: class {
       constructor(type, init) { this.type = type; this.detail = init.detail; }
     },
@@ -112,7 +112,10 @@ function harness(cards, { repeat = false, counts = {}, page = 'home' } = {}) {
     const entry = messages.find(entry => entry.message.action === action && !entry.responded);
     assert.ok(entry, `Missing ${action} request`);
     entry.responded = true;
-    entry.callback({ success: true, visitId: visit.id, count: counts[entry.message.videoId] || 1, ...values });
+    entry.callback({
+      success: true, visitId: visit.id, count: counts[entry.message.videoId] ?? 1,
+      expiresAt: now + 90 * day, ...values
+    });
   }
   return { window, runtime, state, actions, cancellations, respond, flush, advance, createRuntime,
     visit, messages, respondMessage, expose: element => onExposure(element),
@@ -469,7 +472,60 @@ test('repeat reason and skipped require the target hidden result', async () => {
   await h.flush();
   assert.equal(result['aria-label'], '[홈에서 누적 3회 노출] recent');
   assert.equal(h.stats().skipped, 1);
-  assert.equal(h.visit.counts.get('recent'), 3);
+  assert.equal(h.visit.counts.get('recent').count, 3);
+  assert.equal(h.visit.counts.get('recent').expiresAt, 90 * day);
+});
+
+test('a lower repeat threshold uses a visit snapshot only before its 90-day expiry', async () => {
+  for (const elapsed of [90 * day - 1, 90 * day]) {
+    const video = card('recent', 1);
+    const h = harness([video], { repeat: true, counts: { recent: 2 } });
+    h.runtime.apply();
+    h.respondMessage('beginHomeVisit');
+    h.expose(video);
+    h.respondMessage('recordHomeExposure');
+    await h.advance(elapsed);
+    h.runtime.stop();
+    h.runtime.reset();
+    h.state.repeatThreshold = 2;
+    h.createRuntime().apply();
+    h.expose(video);
+    assert.equal(h.actions.length, elapsed < 90 * day ? 1 : 0);
+    assert.equal(h.messages.filter(entry => entry.message.action === 'recordHomeExposure').length, 1);
+  }
+});
+
+test('queued cards recheck expiry and retain the independent upload-age rule', async () => {
+  for (const age of [1, 14]) {
+    const pending = card('pending', age);
+    const h = harness([card('first', 14), pending], { repeat: true, counts: { pending: 3 } });
+    h.runtime.apply();
+    h.respondMessage('beginHomeVisit');
+    h.expose(pending);
+    h.respondMessage('recordHomeExposure', { expiresAt: 500 });
+    assert.equal(pending.getAttribute(processed), 'queued');
+    await h.advance(500);
+    h.respond(h.actions[0]);
+    await h.flush();
+    assert.equal(h.actions.length, age === 14 ? 2 : 1);
+    if (age === 14) {
+      const result = h.respond(h.actions[1], { success: true, hidden: true });
+      await h.flush();
+      assert.equal(result['aria-label'], '[14 days ago 업로드] pending');
+    }
+  }
+});
+
+test('an expired duplicate reply prevents recording the same video again this visit', () => {
+  const video = card('recent', 1);
+  const h = harness([video], { repeat: true });
+  h.runtime.apply();
+  h.respondMessage('beginHomeVisit');
+  h.expose(video);
+  h.respondMessage('recordHomeExposure', { count: 0, expiresAt: 0 });
+  h.expose(video);
+  assert.equal(h.messages.filter(entry => entry.message.action === 'recordHomeExposure').length, 1);
+  assert.equal(h.actions.length, 0);
 });
 
 test('N changes reuse visit counts and queued work checks the latest N', async () => {
@@ -525,7 +581,7 @@ test('an exposure during visit registration is recorded even if the card disappe
   assert.deepEqual(h.messages.map(entry => entry.message.action), ['beginHomeVisit', 'recordHomeExposure']);
   h.respondMessage('beginHomeVisit');
   h.respondMessage('recordHomeExposure');
-  assert.equal(h.visit.counts.get('briefly-visible'), 1);
+  assert.equal(h.visit.counts.get('briefly-visible').count, 1);
   assert.equal(h.actions.length, 0);
 });
 
@@ -538,7 +594,7 @@ test('an old runtime may retain a committed count for the same visit but cannot 
   h.runtime.stop();
   h.runtime.reset();
   h.respondMessage('recordHomeExposure');
-  assert.equal(h.visit.counts.get('recent'), 3);
+  assert.equal(h.visit.counts.get('recent').count, 3);
   assert.equal(h.actions.length, 0);
   h.createRuntime().apply();
   assert.equal(h.actions.length, 1);
@@ -547,7 +603,7 @@ test('an old runtime may retain a committed count for the same visit but cannot 
 test('both rules share one action and a successful visit is not repeated after runtime recreation', async () => {
   const video = card('both', 14);
   const h = harness([video], { repeat: true });
-  h.visit.counts.set('both', 3);
+  h.visit.counts.set('both', { count: 3, expiresAt: 90 * day });
   h.visit.ready = true;
   h.runtime.apply();
   const result = h.respond(h.actions[0], { success: true, hidden: true });
@@ -559,5 +615,5 @@ test('both rules share one action and a successful visit is not repeated after r
   video.removeAttribute(processed);
   h.createRuntime().apply();
   assert.equal(h.actions.length, 1);
-  assert.equal(h.visit.counts.get('both'), 3);
+  assert.equal(h.visit.counts.get('both').count, 3);
 });

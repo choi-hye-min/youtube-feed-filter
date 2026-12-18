@@ -18,6 +18,9 @@ const STORAGE_KEYS = {
 
 const STATE_STORAGE_KEYS = Object.values(STORAGE_KEYS);
 const EXPOSURE_HISTORY_KEY = 'home_exposure_history';
+const EXPOSURE_COUNTS_PREFIX = 'home_exposure_counts_';
+const EXPOSURE_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
+const EXPOSURE_CLEANUP_ALARM = 'cleanup-home-exposures';
 let exposureOperations = Promise.resolve();
 
 function isRepeatThreshold(value) {
@@ -51,6 +54,65 @@ function runExposureTask(operation, sendResponse) {
   return true;
 }
 
+function exposureCountsKey(videoId) {
+  return EXPOSURE_COUNTS_PREFIX + videoId.slice(0, 2);
+}
+
+async function readExposureStorage(keys = []) {
+  const stored = await readStorage(keys === null ? null : [EXPOSURE_HISTORY_KEY, ...keys]);
+  const history = stored[EXPOSURE_HISTORY_KEY];
+  if (!history?.counts) return stored;
+
+  // Migrate legacy counts and replace the old payload in one write, preserving active visits.
+  const changes = { [EXPOSURE_HISTORY_KEY]: { visits: history.visits } };
+  for (const [videoId, count] of Object.entries(history.counts)) {
+    const key = exposureCountsKey(videoId);
+    (changes[key] ??= Object.create(null))[videoId] = count;
+  }
+  await writeStorage(changes);
+  return Object.assign(stored, changes);
+}
+
+function currentExposure(value, legacyExpiresAt, now) {
+  const entry = typeof value === 'number'
+    ? { count: value, expiresAt: legacyExpiresAt ?? now + EXPOSURE_RETENTION_MS }
+    : value;
+  return entry?.expiresAt > now ? entry : null;
+}
+
+async function cleanupHomeExposures() {
+  const stored = await readExposureStorage(null);
+  const history = stored[EXPOSURE_HISTORY_KEY] || { visits: {} };
+  const now = Date.now();
+  const changes = {};
+  const emptyKeys = [];
+  for (const [key, counts] of Object.entries(stored)) {
+    if (!key.startsWith(EXPOSURE_COUNTS_PREFIX)) continue;
+    const ids = Object.keys(counts);
+    let remaining = ids.length;
+    for (const id of ids) {
+      // Undated totals share one deadline so an upgrade need not enlarge every entry.
+      if (typeof counts[id] === 'number' && !history.legacyExpiresAt) {
+        history.legacyExpiresAt = now + EXPOSURE_RETENTION_MS;
+        changes[EXPOSURE_HISTORY_KEY] = history;
+      }
+      if (!currentExposure(counts[id], history.legacyExpiresAt, now)) {
+        delete counts[id];
+        remaining--;
+      }
+    }
+    if (!remaining) emptyKeys.push(key);
+    else if (remaining !== ids.length) changes[key] = counts;
+  }
+  if (emptyKeys.length) await chrome.storage.local.remove(emptyKeys);
+  if (Object.keys(changes).length) await writeStorage(changes);
+}
+
+function scheduleExposureCleanup() {
+  chrome.alarms.create(EXPOSURE_CLEANUP_ALARM, { periodInMinutes: 24 * 60 });
+  runExposureTask(cleanupHomeExposures);
+}
+
 async function handleHomeExposure(request, sender) {
   const { visitId, videoId } = request;
   if (!Number.isInteger(sender.tab?.id) || typeof visitId !== 'string' || !visitId) {
@@ -61,8 +123,11 @@ async function handleHomeExposure(request, sender) {
     return { success: false, error: 'invalid_request' };
   }
 
-  const stored = await readStorage([EXPOSURE_HISTORY_KEY, STORAGE_KEYS.ENABLED, STORAGE_KEYS.HOME_ENABLED, STORAGE_KEYS.REPEAT_ENABLED]);
-  const history = stored[EXPOSURE_HISTORY_KEY] || { counts: {}, visits: {} };
+  const countsKey = request.action === 'recordHomeExposure' ? exposureCountsKey(videoId) : null;
+  const stored = await readExposureStorage(countsKey
+    ? [countsKey, STORAGE_KEYS.ENABLED, STORAGE_KEYS.HOME_ENABLED, STORAGE_KEYS.REPEAT_ENABLED]
+    : []);
+  const history = stored[EXPOSURE_HISTORY_KEY] || { visits: {} };
   const tabId = String(sender.tab.id);
   const documentId = sender.documentId || null;
   const visit = history.visits[tabId];
@@ -87,19 +152,26 @@ async function handleHomeExposure(request, sender) {
     return { success: false, error: 'filter_disabled' };
   }
 
-  let count = Object.hasOwn(history.counts, videoId) ? history.counts[videoId] : 0;
+  const counts = stored[countsKey] || {};
+  const now = Date.now();
+  const previous = currentExposure(counts[videoId], history.legacyExpiresAt, now);
+  let count = previous?.count ?? 0;
+  let expiresAt = previous?.expiresAt ?? 0;
   if (!visit.seen.includes(videoId)) {
     count++;
-    history.counts = { ...history.counts, [videoId]: count };
+    expiresAt = now + EXPOSURE_RETENTION_MS;
     visit.seen.push(videoId);
-    await writeStorage({ [EXPOSURE_HISTORY_KEY]: history });
+    await writeStorage({
+      [countsKey]: { ...counts, [videoId]: { count, expiresAt } },
+      [EXPOSURE_HISTORY_KEY]: history
+    });
   }
-  return { success: true, visitId, count };
+  return { success: true, visitId, count, expiresAt };
 }
 
 function clearHomeVisits(tabId) {
   runExposureTask(async () => {
-    const stored = await readStorage([EXPOSURE_HISTORY_KEY]);
+    const stored = await readExposureStorage();
     const history = stored[EXPOSURE_HISTORY_KEY];
     if (!history || (tabId !== undefined && !history.visits[String(tabId)])) return;
     if (tabId === undefined) history.visits = {};
@@ -109,7 +181,13 @@ function clearHomeVisits(tabId) {
 }
 
 chrome.tabs.onRemoved.addListener((tabId) => clearHomeVisits(tabId));
-chrome.runtime.onStartup.addListener(() => clearHomeVisits());
+chrome.runtime.onStartup.addListener(() => {
+  clearHomeVisits();
+  scheduleExposureCleanup();
+});
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === EXPOSURE_CLEANUP_ALARM) runExposureTask(cleanupHomeExposures);
+});
 
 function notifyYouTubeTabs() {
   chrome.tabs.query({ url: 'https://www.youtube.com/*' }, (tabs) => {
@@ -149,6 +227,7 @@ const THRESHOLD_PRESETS = {
  * Initialize extension state from storage
  */
 chrome.runtime.onInstalled.addListener(() => {
+  scheduleExposureCleanup();
   // Set default state
   chrome.storage.local.get(STATE_STORAGE_KEYS, (result) => {
     if (!result[STORAGE_KEYS.THRESHOLD]) {

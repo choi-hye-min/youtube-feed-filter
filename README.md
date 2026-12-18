@@ -8,9 +8,10 @@ Automatically mark YouTube recommendations as "Not interested" based on upload a
 ### 🛠 최신 개선 사항 (Recent Improvements)
 | 개선 기능 | 상세 내용 |
 | :--- | :--- |
-| **반복 노출 영상 필터** | 홈에서 실제 화면에 보인 영상을 방문당 한 번 집계하고, 사용자가 설정한 누적 N회에 도달하면 관심 없음 처리. 중간 미노출이나 날짜 경과로 횟수를 초기화하지 않음 |
+| **반복 노출 영상 필터** | 홈에서 실제로 보인 영상을 방문당 한 번 집계하고 누적 N회에 도달하면 ‘관심없음’으로 처리합니다. 마지막 집계 후 90일이 지나면 해당 영상의 기록이 만료됩니다. |
 | **실행 제어 및 대상 검증** | 업로드 시점을 읽을 때 제목 속 날짜를 제외하고, 카드와 명령의 영상 ID가 다르면 해당 명령을 건너뜁니다. 같은 영상이 중첩된 카드에서 처리에 실패해도 중복 요청하지 않습니다. |
 | **설정 변경 즉시 반영** | 저장에 성공한 변경만 열린 탭에 반영합니다. 홈 반복 설정을 바꿔도 시청 페이지의 진행 중인 작업은 유지합니다. |
+| **노출 기록 성능 개선** | 기존 누적 횟수를 유지하면서 영상 ID별로 기록을 나눠 저장합니다. 노출 횟수가 기준에 도달하면 해당 영상만 다시 검사합니다. |
 | **최신 추천 카드 지원** | 새 카드의 관심없음 명령과 YouTube 실행 경로를 지원하고, 제목 영역을 우선 읽어 재생 시간이 제목에 섞이지 않도록 표시 |
 | <subSmall>**메뉴 간섭 방지**</subSmall> | <subSmall>카드 메뉴를 자동으로 열거나 닫지 않고 관심없음 명령을 실행하며, 사용자가 연 메뉴가 있으면 처리를 보류</subSmall> |
 | <subSmall>**스크롤·포커스 보호**</subSmall> | <subSmall>명령의 동기 실행 중 화면 이동과 자동 처리된 숨김 결과의 뒤늦은 포커스·스크롤 요청을 차단. 사용자가 결과를 직접 조작하면 해당 결과의 보호를 해제하며 과거 위치로 되돌리지 않음</subSmall> |
@@ -37,7 +38,7 @@ Automatically mark YouTube recommendations as "Not interested" based on upload a
 
 ### 🚀 Key Features
 - **Recommendation Cards Only**: Sponsored ad slots are excluded from upload-age filtering and home appearance counts.
-- **Repeated Home Videos**: Enable the switch beside **Home appearances** and choose the count (default 3, integer ≥ 2). A card counts when at least half is visible in a visible home tab, including while scrolling. Each video counts once per home visit; missing visits and elapsed time never reset its total. The repeat rule defaults to OFF.
+- **Repeated Home Videos**: Enable the switch beside **Home appearances** and choose the count (default 3, integer ≥ 2). A card counts when at least half is visible in a visible home tab, including while scrolling. Each video counts once per home visit. Its total expires 90 days after its last counted appearance. The repeat rule defaults to OFF.
 - **Flexible Time Thresholds**: Choose to filter videos older than 1 day, 2 days, 3 days, 4 days, 5 days, 1 week, 2 weeks, 1 month, 3 months, or 6 months.
 - **Automated "Not Interested" Marking**: Submits "Not interested" without opening card menus. Cards that cannot be processed this way remain visible and do not increase Skipped.
 - **Home and Watch Recommendations**: Supports both the home feed and the related-video list on `/watch`, using separate page-specific DOM adapters.
@@ -72,9 +73,13 @@ Automatically mark YouTube recommendations as "Not interested" based on upload a
 6. Optionally enable **"Debug Logging"** to inspect feedback behavior in DevTools.
 7. Confirm the Skipped counter increases only after recommendations are successfully marked as "Not interested" and the hidden-video message shows `[upload age]` plus the video title.
 
-For repeated videos, enable the **Home appearances** switch under **Main Page**, then set its count. Counts are shared across tabs in the same Chrome profile and persist across browser restarts. A reload, a return to home, or a logo-driven home refresh starts a new visit; scrolling, switching tabs, and changing settings do not. Only appearances while the global, Main Page, and repeat switches are enabled and YouTube is signed in are recorded. Stored totals remain when filtering is paused or an action succeeds.
+For repeated videos, enable the **Home appearances** switch under **Main Page**, then set its count. Counts are shared across tabs in the same Chrome profile and persist across browser restarts. A reload, a return to home, or a logo-driven home refresh starts a new visit. Only appearances while the global, Main Page, and repeat switches are enabled and YouTube is signed in are recorded.
 
-For N = 3, appearances on home visits 1, 2, and 4 trigger the action on visit 4 even if the video was absent on visit 3. Upload age and repeat rules are combined with OR, so an old video may be filtered before reaching N. A repeat result displays `[홈에서 누적 3회 노출]` and the title. Updating N re-evaluates already observed cards without adding an appearance. Counts are local to the Chrome profile, not separated by YouTube account, and are not synced to other devices.
+Each counted appearance on a new visit renews the video's total for **90 days (90 × 24 hours)**. Revisiting the same card in that visit, retrying a request or changing settings does not extend that period. At expiry, even an open tab stops using the old count. The next qualifying visit starts at 1. For N = 3, appearances on visits 1, 2 and 4 trigger feedback on visit 4 if each gap between counted appearances is under 90 days.
+
+The extension uses Chrome's `alarms` permission to remove expired records daily, even when filtering is off. It also checks on installation, update and browser startup. Existing counts without a date get 90 days from the first cleanup.
+
+Upload age and repeat rules are combined with OR, so an old video may be filtered before reaching N. A repeat result displays `[홈에서 누적 3회 노출]` and the title. Updating N re-evaluates already observed cards without adding an appearance. Counts are local to the Chrome profile, not separated by YouTube account, and are not synced to other devices.
 
 The global **Enable Filtering** switch overrides both page-specific switches. Turning it off stops the active observer, cancels pending work and releases unfinished cards for the next activation. Page navigation also cancels pending work. Feedback already submitted to YouTube cannot be undone by cancellation.
 When YouTube is signed out, filtering controls are paused and the extension shows a sign-in notice instead of attempting feedback actions.
@@ -106,7 +111,7 @@ After that, `git push` is blocked when source, protocol, or spec files change wi
 
 ### 🚀 주요 기능
 - **일반 추천 카드만 처리**: 스폰서 광고 슬롯은 업로드 기간 필터와 홈 노출 횟수 집계에서 제외합니다.
-- **반복 노출 영상 필터**: **Home appearances** 옆 토글을 켜고 누적 기준 N을 설정합니다(기본 3, 2 이상의 정수). 스크롤을 포함해 표시 중인 홈 탭에서 카드의 절반 이상이 보이면 방문당 한 번 집계합니다. 중간 미노출·시간 경과로 초기화하지 않으며, 반복 필터의 초기 상태는 OFF입니다.
+- **반복 노출 영상 필터**: **Home appearances** 옆 토글을 켜고 누적 기준 N을 설정합니다(기본 3, 2 이상의 정수). 스크롤을 포함해 표시 중인 홈 탭에서 카드의 절반 이상이 보이면 방문당 한 번 집계합니다. 영상별 기록은 마지막 집계 후 90일이 지나면 만료됩니다. 반복 필터의 초기 상태는 OFF입니다.
 - **유연한 시간 기준 설정**: 1일, 2일, 3일, 4일, 5일, 1주일, 2주일, 1개월, 3개월, 6개월 중 원하는 필터링 기준을 선택할 수 있습니다.
 - **자동 "관심없음" 처리**: 카드 메뉴를 열지 않고 "관심없음"을 요청합니다. 이 방식으로 처리할 수 없는 카드는 그대로 남으며 Skipped에 포함하지 않습니다.
 - **메인 및 시청 페이지 추천 지원**: 메인 피드와 `/watch` 우측 추천 목록을 지원하며, 페이지별 DOM 처리를 독립된 코드로 관리합니다.
@@ -141,9 +146,13 @@ After that, `git push` is blocked when source, protocol, or spec files change wi
 6. 필요하면 **"Debug Logging"**을 켜서 개발자 도구 콘솔 로그를 확인합니다.
 7. 추천 영상이 성공적으로 "관심없음" 처리된 뒤에만 Skipped 통계가 증가하고, 숨김 안내 문구에 `[업로드 시점]`과 영상 제목이 표시되는지 확인합니다.
 
-반복 영상은 **Main Page** 아래의 **Home appearances** 토글을 켜고 N을 설정합니다. 누적 횟수는 같은 Chrome 프로필의 탭들이 공유하며 브라우저 재시작 후에도 유지됩니다. 새로고침·다른 페이지에서 홈 복귀·로고를 통한 홈 갱신은 새 방문이고, 스크롤·탭 전환·설정 변경은 새 방문이 아닙니다. 전체·Main Page·반복 필터가 모두 켜지고 YouTube에 로그인한 동안의 노출만 기록하며, 필터 중단이나 관심 없음 처리 성공으로 누적값을 지우지 않습니다.
+반복 영상은 **Main Page** 아래의 **Home appearances** 토글을 켜고 N을 설정합니다. 누적 횟수는 같은 Chrome 프로필의 탭들이 공유하며 브라우저 재시작 후에도 유지됩니다. 새로고침·다른 페이지에서 홈 복귀·로고를 통한 홈 갱신은 새 방문입니다. 전체·Main Page·반복 필터가 모두 켜지고 YouTube에 로그인한 동안의 노출만 기록합니다.
 
-N이 3이면 1·2·4번째 방문에 노출된 영상은 3번째 방문에서 보이지 않았어도 4번째 방문에 처리합니다. 업로드 기간 조건과 반복 조건 중 하나를 만족하면 처리하므로 오래된 영상은 N회 이전에도 처리될 수 있습니다. 반복 사유는 `[홈에서 누적 3회 노출]`과 제목으로 표시합니다. N 변경은 현재 방문에서 노출된 카드를 재평가하며 횟수를 추가하지 않습니다. 이력은 Chrome 프로필 기준으로 저장되며 YouTube 계정별 분리나 기기 간 동기화는 지원하지 않습니다.
+새 방문에서 같은 영상을 다시 집계할 때마다 만료 시점이 그때부터 **90일(90 × 24시간)** 뒤로 갱신됩니다. 같은 방문에서 다시 스크롤하거나 탭을 전환해도, 기록을 재시도하거나 설정을 바꿔도 기간은 늘어나지 않습니다. 만료 시점부터 열려 있는 탭에서도 이전 횟수를 사용하지 않으며, 다음 방문에서 집계하면 1회부터 시작합니다. N이 3이고 각 집계 사이의 간격이 90일 미만이면 1·2·4번째 방문에 보인 영상을 4번째 방문에 처리합니다.
+
+확장 프로그램은 Chrome의 `alarms` 권한으로 필터가 꺼져 있어도 하루에 한 번 만료된 기록을 삭제합니다. 설치·업데이트·브라우저 시작 시에도 정리합니다. 날짜가 없는 기존 기록은 첫 정리 시점부터 90일간 보존합니다.
+
+업로드 기간 조건과 반복 조건 중 하나를 만족하면 처리하므로 오래된 영상은 N회 이전에도 처리될 수 있습니다. 반복 사유는 `[홈에서 누적 3회 노출]`과 제목으로 표시합니다. N 변경은 현재 방문에서 노출된 카드를 재평가하며 횟수를 추가하지 않습니다. 이력은 Chrome 프로필 기준으로 저장되며 YouTube 계정별 분리나 기기 간 동기화는 지원하지 않습니다.
 
 상위 **Enable Filtering**을 끄면 페이지별 설정과 관계없이 observer와 대기 작업을 취소하고 미완료 카드의 대기 표식을 해제합니다. 페이지 이동 시에도 대기 작업을 취소합니다. 이미 YouTube에 제출한 feedback은 취소로 되돌릴 수 없습니다.
 YouTube 미로그인 상태에서는 feedback 작업을 시도하지 않고 로그인 안내를 표시합니다.

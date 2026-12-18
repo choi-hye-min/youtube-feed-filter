@@ -235,7 +235,9 @@ Removes only the matching tab/document visit record. A delayed end request canno
 ```javascript
 { action: 'recordHomeExposure', visitId: 'home-visit-uuid', videoId: 'youtube-video-id' }
 // Success:
-{ success: true, visitId: 'home-visit-uuid', count: 3 }
+{ success: true, visitId: 'home-visit-uuid', count: 3, expiresAt: 1800000000000 }
+// Same visit, already counted and now expired:
+{ success: true, visitId: 'home-visit-uuid', count: 0, expiresAt: 0 }
 // Failure:
 { success: false, error: 'stale_visit' }
 // Other errors: 'invalid_request', 'filter_disabled', 'storage_error'
@@ -245,9 +247,13 @@ The home adapter reports a card only while the document is visible and at least 
 
 The content script sends registration before exposure records; it may send a record while the registration response is pending so a briefly visible card is still counted. The background serializes both operations in receipt order.
 
-The first `(visitId, videoId)` record increments the shared cumulative count by 1. A duplicate request does not write or increment again and returns the current shared count, including increments from other tabs. No-response retries and service-worker restarts therefore preserve visit-level deduplication. Successful responses follow the combined count/visit storage write; storage errors never return an estimated count.
+The first successful `(visitId, videoId)` record increments the shared count and sets `expiresAt` to 90 × 24 hours after that record, in Unix milliseconds. At `now >= expiresAt`, the previous count is no longer valid, even before storage cleanup. The next counted appearance on a new visit starts at 1 with a new expiry.
 
-The runtime retains the returned count as that video's snapshot for the current visit and rejects responses for a closed visit. Other tabs' later increments are not broadcast into existing snapshots. The full history is not returned by `getState`; this message returns only the requested video's count. Cards that have never been visibly exposed during the current visit cannot qualify through the repeat condition.
+A duplicate request returns the current shared count and expiry, including updates from other tabs. If the visit already counted this video and its record has expired, the response contains `count: 0, expiresAt: 0`. Retries and settings changes never extend the deadline. The background acknowledges an increment only after saving the count and visit together. A lost reply or service-worker restart cannot cause a retry to count twice. Storage errors never return an estimated count.
+
+The runtime retains the count and expiry as that video's snapshot for the current visit and rejects responses for a closed visit. Other tabs' later increments are not broadcast into existing snapshots. Before executing a queued action, the runtime checks that the snapshot is still valid. A card with no current exposure or an expired snapshot can still qualify by upload age.
+
+A qualifying reply re-evaluates just that video. The runtime looks up the card from the latest scan, checks its eligibility and ID, and searches for a replacement only if the cached card is no longer valid.
 
 ## MAIN World Events
 
@@ -299,25 +305,30 @@ All extension state is stored in `chrome.storage.local`:
 - **`repeat_filter_enabled`**: Boolean enabling cumulative home exposure filtering; defaults to `false`
 - **`repeat_exposure_threshold`**: Minimum cumulative exposure count N; safe integer of at least 2, defaults to `3`
 - **`logging_enabled`**: Boolean indicating if debug logging is active
-- **`home_exposure_history`**: Cumulative video counts shared by tabs in the same Chrome profile, plus the active visit and recorded videos for each tab
+- **`home_exposure_history`** stores the active visit and recorded videos for each tab, plus the shared `legacyExpiresAt` deadline for undated records.
+- **`home_exposure_counts_<prefix>`** stores each video's `{ count, expiresAt }` shared by tabs in the same Chrome profile. The prefix is `videoId.slice(0, 2)`.
 
 ```javascript
-// home_exposure_history
 {
-  counts: { 'youtube-video-id': 3 },
-  visits: {
-    '123': {
-      id: 'home-visit-uuid',
-      documentId: 'chrome-document-id', // null if unavailable
-      seen: ['youtube-video-id']
+  home_exposure_counts_yo: { 'youtube-video-id': { count: 3, expiresAt: 1800000000000 } },
+  home_exposure_history: {
+    legacyExpiresAt: 1799000000000,
+    visits: {
+      '123': {
+        id: 'home-visit-uuid',
+        documentId: 'chrome-document-id', // null if unavailable
+        seen: ['youtube-video-id']
+      }
     }
   }
 }
 ```
 
-The background serializes exposure operations and saves `counts` and `visits` together under one storage key. Concurrent tabs cannot overwrite an increment, and an A-tab → B-tab → A-tab retry does not increment A twice. A worker restart reloads this persistent state. Tab removal clears only that tab's visit; browser startup clears `visits` while retaining `counts`.
+The background migrates legacy `home_exposure_history.counts` into prefix keys while preserving active visits. If migration fails, the original history remains available for the next attempt. Undated numeric counts, including those already in prefix keys, receive a shared 90-day grace period from the first cleanup. Subsequent cleanups and restarts preserve `legacyExpiresAt`. A new counted appearance gives that video its own `expiresAt`.
 
-Missing appearances, elapsed time, settings changes, and feedback success/failure do not reset or expire cumulative counts. There is no seven-day window. Storage failure leaves the last committed state intact and returns `storage_error`; counts are not silently evicted to free space.
+The background serializes exposure operations. Each new exposure updates only its prefix's counts and the visit history in one storage write. Concurrent tabs cannot overwrite an increment, and an A-tab → B-tab → A-tab retry does not increment A twice. A worker restart reloads this persistent state. Tab removal clears that tab's visit. Browser startup clears all visits.
+
+The background removes expired records on installation, update, browser startup and daily via `chrome.alarms`, even with filtering disabled. Expiration preserves the current visit's `seen` list. Feedback success or failure leaves expiration unchanged. A failed storage write returns `storage_error` for the request and preserves the last committed values.
 
 ---
 
@@ -355,11 +366,11 @@ Missing appearances, elapsed time, settings changes, and feedback success/failur
 
 1. With global, home, and repeat filtering enabled and YouTube signed in, the runtime registers the home visit with `beginHomeVisit`.
 2. A card becomes at least 50% visible in the foreground document, initially or through scrolling.
-3. `recordHomeExposure` saves its first exposure for that visit and returns the cumulative count. Re-scans and re-scrolling in that visit do not increment it again.
+3. `recordHomeExposure` saves its first exposure for that visit and returns the cumulative count and expiry. Re-scans and re-scrolling in that visit leave both unchanged.
 4. The shared queue accepts a card when the upload-age condition OR the repeat count meets the current setting; satisfying both conditions creates one queued action.
 5. The queue rechecks the video ID and latest settings before execution. A confirmed hidden result updates `Skipped` and displays the reason; exposure history is preserved.
 
-For N=3, appearances on visits 1, 2, and 4 yield counts 1, 2, and 3. Absence on visit 3 leaves the count at 2. `/watch` uses its existing age filter and does not record home exposure counts.
+For N=3, appearances on visits 1, 2, and 4 yield counts 1, 2, and 3 if each gap between counted appearances is under 90 days. If visit 4 is 90 days or more after visit 2, the count on visit 4 starts at 1. `/watch` uses its existing age filter and does not record home exposure counts.
 
 ---
 

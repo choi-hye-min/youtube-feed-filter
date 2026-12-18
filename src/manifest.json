@@ -5,7 +5,8 @@
   "description": "Filter YouTube recommendations by upload age and repeated home appearances.",
   "permissions": [
     "tabs",
-    "storage"
+    "storage",
+    "alarms"
   ],
   "host_permissions": [
     "https://www.youtube.com/*"

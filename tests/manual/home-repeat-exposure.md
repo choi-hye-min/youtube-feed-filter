@@ -18,10 +18,18 @@ the age rule does not submit feedback before the repeat rule can be tested.
 7. Repeat with cards reached by scrolling. Loaded cards below the viewport and cards in a hidden
    tab must not be counted until the tab is visible and at least half the card is on screen.
 
-Counts can be inspected in the extension service worker console without editing storage:
+To inspect a record, its effective count and active visits without editing storage, replace `youtube-video-id` with
+video A's ID in the extension service worker console.
 
 ```javascript
-chrome.storage.local.get('home_exposure_history').then(console.log);
+const videoId = 'youtube-video-id';
+const key = `home_exposure_counts_${videoId.slice(0, 2)}`;
+const stored = await chrome.storage.local.get([key, 'home_exposure_history']);
+const history = stored.home_exposure_history;
+const record = stored[key]?.[videoId] ?? history?.counts?.[videoId];
+const expiresAt = typeof record === 'number' ? history?.legacyExpiresAt : record?.expiresAt;
+const count = expiresAt <= Date.now() ? 0 : record?.count ?? record ?? 0;
+console.log({ record, count, expiresAt, visits: history?.visits });
 ```
 
 ## Visits, settings, and persistence
@@ -35,10 +43,31 @@ chrome.storage.local.get('home_exposure_history').then(console.log);
 4. Stop the service worker, resume use, and reopen the browser. Confirm committed totals survive.
    A new page visit can add one appearance, while retries in an existing visit cannot add another.
 5. Disable Home appearances, Main Page, or the global switch during pending work. Confirm repeat
-   actions and new records stop. Existing counts remain. Re-enable and confirm no duplicate count.
+   actions and new records stop. Unexpired counts remain. Re-enable and confirm no duplicate count.
 6. Sign out and confirm no recording or feedback. Sign in and check normal activation.
 7. Raise N while repeat actions are queued. Confirm cards below the new N are not processed by
    the repeat rule; cards matching the independent age rule may still be processed.
+8. On a test profile with legacy numeric counts, note several totals before updating. After
+   the first cleanup, confirm counts from `home_exposure_history.counts` moved to prefix keys.
+   Undated counts share `home_exposure_history.legacyExpiresAt`, 90 days after that cleanup.
+   Confirm a browser restart leaves this deadline unchanged.
+
+## Expiration and cleanup
+
+Use a local fixture with a controllable clock for the 90-day boundary checks. Keep the video
+below the upload-age threshold so only the repeat rule can trigger feedback.
+
+1. Record A on a new visit and check that `expiresAt` is 90 × 24 hours after the count. Re-scroll,
+   retry the same request and change the threshold. Confirm the count and deadline stay unchanged.
+2. Start another visit just before expiry and expose A. Confirm its count increases by one and
+   the deadline moves to 90 days after the new appearance. Repeat with an undated legacy count.
+3. Keep the tab open until the new deadline. Before cleanup runs, confirm an expired snapshot
+   cannot trigger repeat feedback. A retry for that visit returns `count: 0, expiresAt: 0`.
+   A new visit counts A as 1.
+4. Disable filtering and check that the daily alarm removes expired records while retaining
+   unexpired entries in the same prefix. Verify cleanup also runs on install, update and browser
+   startup. In the worker console, confirm `await chrome.alarms.get('cleanup-home-exposures')`
+   reports `periodInMinutes` of 1440.
 
 ## Regression and UI
 

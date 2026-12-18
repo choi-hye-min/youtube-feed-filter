@@ -158,9 +158,10 @@
     }
 
     function repeatCount(videoId) {
-      const count = homeVisit?.counts.get(videoId) || 0;
+      const snapshot = homeVisit?.counts.get(videoId);
+      if (!snapshot || snapshot.expiresAt <= Date.now()) return 0;
       return canRecordExposure() && Number.isSafeInteger(filterState.repeatThreshold) &&
-        filterState.repeatThreshold >= 2 && count >= filterState.repeatThreshold ? count : 0;
+        filterState.repeatThreshold >= 2 && snapshot.count >= filterState.repeatThreshold ? snapshot.count : 0;
     }
 
     function videoDecision(element, videoId) {
@@ -180,8 +181,10 @@
       chrome.runtime.sendMessage({ action: 'recordHomeExposure', visitId: homeVisit.id, videoId }, (response) => {
         homeVisit.pending.delete(videoId);
         if (chrome.runtime.lastError || !response?.success || response.visitId !== homeVisit.id || homeVisit.closed) return;
-        if (!Number.isSafeInteger(response.count) || response.count < 1) return;
-        homeVisit.counts.set(videoId, response.count);
+        const { count, expiresAt } = response;
+        if (!Number.isSafeInteger(count) || count < 0 || !Number.isSafeInteger(expiresAt) || expiresAt < 0) return;
+        // Expired entries still prevent another record in the same visit.
+        homeVisit.counts.set(videoId, { count, expiresAt });
         if (!repeatCount(videoId)) return;
         const current = findCurrentElement(videoId);
         if (current) evaluateCard(current, videoId);

@@ -200,6 +200,7 @@ test('background logging changes immediately reach the active content runtime', 
   vm.runInNewContext(source('background.js'), {
     console: { log() {} },
     chrome: {
+      alarms: { onAlarm: { addListener() {} } },
       runtime: {
         onInstalled: { addListener() {} },
         onStartup: { addListener() {} },

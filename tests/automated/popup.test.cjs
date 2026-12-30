@@ -14,7 +14,6 @@ function harness({ storage = {}, authState = 'signed-in', stats = { detected: 10
   const writes = [];
   let poll;
   const ids = [...html.matchAll(/id="([^"]+)"/g)].map(match => match[1]);
-  ids.push('enable-repeat-filter', 'repeat-threshold', 'repeat-filter-controls', 'repeat-filter-error');
   for (const id of [...ids, '.page-toggle-group', '.controls-panel']) {
     const attributes = new Map();
     const classes = new Set();
@@ -50,7 +49,7 @@ function harness({ storage = {}, authState = 'signed-in', stats = { detected: 10
     chrome: {
       runtime,
       storage: { local: {
-        get: (keys, callback) => callback(storage),
+        get: (keys, callback) => callback(Object.fromEntries(keys.map(key => [key, storage[key]]))),
         set(values, callback) { writes.push(values); Object.assign(storage, values); callback?.(); }
       } },
       tabs: {
@@ -79,6 +78,33 @@ test('repeat controls start off with a threshold of three', () => {
   assert.equal(h.field('enable-repeat-filter').checked, false);
   assert.equal(h.field('repeat-threshold').value, '3');
   assert.equal(h.field('repeat-threshold').disabled, true);
+});
+
+test('Mix playlists default to off and toggle independently of Home appearances', () => {
+  const h = harness({ storage: { repeat_filter_enabled: true } });
+  const mix = h.field('enable-mix-filter');
+  assert.equal(mix.checked, false);
+  assert.equal(mix.disabled, false);
+  for (const enabled of [true, false]) {
+    mix.checked = enabled;
+    mix.change();
+    assert.deepEqual(h.messages.at(-1), { action: 'setMixFilter', enabled });
+    assert.equal(h.field('status').textContent.includes('Mixes'), enabled);
+    assert.equal(h.field('enable-repeat-filter').checked, true);
+  }
+});
+
+test('a saved Mix rule pauses with Main Page and resumes when re-enabled', () => {
+  const h = harness({ storage: { mix_filter_enabled: true, home_filter_enabled: false } });
+  const mix = h.field('enable-mix-filter');
+  assert.equal(mix.checked, true);
+  assert.equal(mix.disabled, true);
+  assert.doesNotMatch(h.field('status').textContent, /Mixes/);
+  h.field('enable-home-filter').checked = true;
+  h.field('enable-home-filter').change();
+  assert.equal(mix.disabled, false);
+  assert.match(h.field('status').textContent, /Mixes/);
+  assert.equal(h.field('enable-repeat-filter').checked, false);
 });
 
 test('saved global, page, threshold, and logging settings survive reopening the popup', () => {
@@ -161,6 +187,7 @@ test('only the background writes regular settings and a failed save restores the
     ['threshold-select', 'value', '1week', '3months'],
     ['enable-filter', 'checked', true, false],
     ['enable-home-filter', 'checked', true, false],
+    ['enable-mix-filter', 'checked', false, true],
     ['enable-watch-filter', 'checked', true, false],
     ['enable-logging', 'checked', false, true]
   ]) {
@@ -195,6 +222,7 @@ test('a lost reply restores the latest confirmed setting even across authenticat
   control.change();
   h.poll();
   assert.equal(control.disabled, true);
+  assert.equal(h.field('enable-mix-filter').disabled, true);
   assert.equal(h.field('status').textContent, 'Main + Watch · 2 Weeks+');
   h.runtime.lastError = { message: 'Service worker unavailable' };
   reply();
@@ -275,7 +303,7 @@ test('saving failure restores the previous rule and shows an error', () => {
   }
 });
 
-test('repeat controls follow global, home, and sign-in availability', () => {
+test('Home rule controls follow global, home, and sign-in availability', () => {
   for (const options of [
     { storage: { filter_enabled: false } },
     { storage: { home_filter_enabled: false } },
@@ -283,6 +311,7 @@ test('repeat controls follow global, home, and sign-in availability', () => {
   ]) {
     const h = harness(options);
     assert.equal(h.field('enable-repeat-filter').disabled, true);
+    assert.equal(h.field('enable-mix-filter').disabled, true);
     assert.equal(h.field('repeat-threshold').disabled, true);
   }
   const h = harness({ storage: { repeat_filter_enabled: true } });

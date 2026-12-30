@@ -36,6 +36,7 @@ function harness() {
   };
   const window = {
     YouTubeSkipShared: {}, innerWidth: 1000, innerHeight: 1000,
+    matchMedia: () => ({ matches: false }),
     getComputedStyle: element => ({ visibility: element.visibility })
   };
   class IntersectionObserver {
@@ -54,7 +55,7 @@ function harness() {
   vm.runInNewContext(source, { window, document, IntersectionObserver });
   const observer = window.YouTubeSkipHome.createExposureObserver(element => exposures.push(element.id));
   return {
-    observer, intersection, exposures, document, listeners,
+    observer, intersection, exposures, document, listeners, window,
     intersect(element, ratio, isIntersecting = ratio > 0) {
       intersection.callback([{ target: element, intersectionRatio: ratio, isIntersecting }]);
     },
@@ -64,6 +65,54 @@ function harness() {
     }
   };
 }
+
+test('the home power-off effect skips reduced motion, offscreen cards and hidden tabs', () => {
+  const h = harness();
+  const home = h.window.YouTubeSkipHome;
+  const target = card();
+  target.rect.top = 1000;
+  target.rect.bottom = 1100;
+  assert.equal(home.prepareDismissal(target), undefined);
+  h.visibility('hidden');
+  assert.equal(home.prepareDismissal(card()), undefined);
+  h.visibility('visible');
+  h.window.matchMedia = query => ({ matches: query === '(prefers-reduced-motion: reduce)' });
+  assert.equal(home.prepareDismissal(card()), undefined);
+});
+
+test('the effect follows the confirmed replacement, never captures clicks and cleans up after 560ms', () => {
+  const h = harness();
+  const video = card();
+  video.querySelectorAll = () => [];
+  const result = card();
+  result.closest = selector => selector.includes('ytd-browse') ? {} : null;
+  result.offsetHeight = 100;
+  const layers = new Set();
+  result.appendChild = layer => layers.add(layer);
+  h.document.documentElement = { hasAttribute: () => false };
+  h.document.createElement = () => ({
+    style: {}, append() {}, setAttribute(name, value) { this[name] = value; },
+    animate(frames, options) {
+      this.animation = { frames, options };
+      return this.animation;
+    },
+    remove() { layers.delete(this); }
+  });
+  const play = h.window.YouTubeSkipHome.prepareDismissal(video);
+  assert.equal(layers.size, 0);
+  video.isConnected = false;
+  play(result);
+  assert.equal(layers.size, 1);
+  const [layer] = layers;
+  assert.equal(layer['aria-hidden'], 'true');
+  assert.match(layer.style.cssText, /pointer-events:none/);
+  assert.equal(layer.animation.options.duration, 560);
+  layer.animation.onfinish();
+  assert.equal(layers.size, 0);
+  result.rect.bottom = 0;
+  play(result);
+  assert.equal(layers.size, 0);
+});
 
 test('records a home card only when at least half intersects the viewport', () => {
   const h = harness();

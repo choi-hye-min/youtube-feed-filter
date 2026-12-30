@@ -107,12 +107,15 @@ test('installation initializes new settings without overwriting settings or cumu
   await new Promise(setImmediate);
   assert.equal(storage.repeat_filter_enabled, false);
   assert.equal(storage.repeat_exposure_threshold, 3);
+  assert.equal(storage.mix_filter_enabled, false);
   storage.repeat_filter_enabled = true;
   storage.repeat_exposure_threshold = 7;
+  storage.mix_filter_enabled = true;
   h.listeners.installed();
   await new Promise(setImmediate);
   assert.equal(storage.repeat_filter_enabled, true);
   assert.equal(storage.repeat_exposure_threshold, 7);
+  assert.equal(storage.mix_filter_enabled, true);
   assert.equal(storage[countsKey]['video-a'], 9);
   assert.equal(storage[historyKey].legacyExpiresAt, start + retention);
   assert.deepEqual([...h.alarms.values()], [1440]);
@@ -137,12 +140,28 @@ test('repeat settings validate both fields and broadcast only after a successful
   assert.equal(h.broadcasts.length, 2);
 });
 
+test('Mix filtering defaults to OFF and accepts only boolean settings', async () => {
+  const h = harness();
+  assert.equal((await h.send({ action: 'getState' })).mixEnabled, false);
+  h.storage.mix_filter_enabled = 'true';
+  assert.equal((await h.send({ action: 'getState' })).mixEnabled, false);
+  for (const enabled of [undefined, 'true', 1, null]) {
+    assert.deepEqual(await h.send({ action: 'setMixFilter', enabled }), { success: false, error: 'invalid_settings' });
+  }
+  assert.equal(h.writes(), 0);
+  assert.equal(h.broadcasts.length, 0);
+  assert.deepEqual(await h.send({ action: 'setMixFilter', enabled: false }), { success: true });
+  assert.equal(h.storage.mix_filter_enabled, false);
+  assert.equal(h.storage.repeat_filter_enabled, true);
+});
+
 test('other settings acknowledge and broadcast only committed changes', async () => {
   for (const [request, key, value] of [
     [{ action: 'setThreshold', threshold: '1week' }, 'threshold', '1week'],
     [{ action: 'setFilterEnabled', enabled: false }, 'enabled', false],
     [{ action: 'setPageFilterEnabled', page: 'home', enabled: false }, 'homeEnabled', false],
     [{ action: 'setPageFilterEnabled', page: 'watch', enabled: false }, 'watchEnabled', false],
+    [{ action: 'setMixFilter', enabled: true }, 'mixEnabled', true],
     [{ action: 'setLoggingEnabled', enabled: true }, 'loggingEnabled', true]
   ]) {
     const h = harness();

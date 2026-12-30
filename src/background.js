@@ -13,6 +13,7 @@ const STORAGE_KEYS = {
   WATCH_ENABLED: 'watch_filter_enabled',
   REPEAT_ENABLED: 'repeat_filter_enabled',
   REPEAT_THRESHOLD: 'repeat_exposure_threshold',
+  MIX_ENABLED: 'mix_filter_enabled',
   LOGGING: 'logging_enabled'
 };
 
@@ -248,6 +249,9 @@ chrome.runtime.onInstalled.addListener(() => {
     if (result[STORAGE_KEYS.REPEAT_THRESHOLD] === undefined) {
       chrome.storage.local.set({ [STORAGE_KEYS.REPEAT_THRESHOLD]: 3 });
     }
+    if (result[STORAGE_KEYS.MIX_ENABLED] === undefined) {
+      chrome.storage.local.set({ [STORAGE_KEYS.MIX_ENABLED]: false });
+    }
     if (result[STORAGE_KEYS.LOGGING] === undefined) {
       chrome.storage.local.set({ [STORAGE_KEYS.LOGGING]: false });
     }
@@ -285,6 +289,12 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
       ? STORAGE_KEYS.WATCH_ENABLED
       : STORAGE_KEYS.HOME_ENABLED;
     return saveSettings({ [storageKey]: request.enabled }, sendResponse);
+  } else if (request.action === 'setMixFilter') {
+    if (typeof request.enabled !== 'boolean') {
+      sendResponse({ success: false, error: 'invalid_settings' });
+      return false;
+    }
+    return saveSettings({ [STORAGE_KEYS.MIX_ENABLED]: request.enabled }, sendResponse);
   } else if (request.action === 'setLoggingEnabled') {
     console.log('[youtube_skip] Background: Setting logging enabled to', request.enabled);
     return saveSettings({ [STORAGE_KEYS.LOGGING]: request.enabled }, sendResponse);
@@ -297,6 +307,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         watchEnabled: result[STORAGE_KEYS.WATCH_ENABLED] !== false,
         repeatEnabled: result[STORAGE_KEYS.REPEAT_ENABLED] === true,
         repeatThreshold: isRepeatThreshold(result[STORAGE_KEYS.REPEAT_THRESHOLD]) ? result[STORAGE_KEYS.REPEAT_THRESHOLD] : 3,
+        mixEnabled: result[STORAGE_KEYS.MIX_ENABLED] === true,
         loggingEnabled: result[STORAGE_KEYS.LOGGING] === true
       };
       sendResponse(state);

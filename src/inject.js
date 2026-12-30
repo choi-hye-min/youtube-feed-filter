@@ -12,8 +12,11 @@
   );
 
   function matchesTarget(obj, action) {
+    const checkPlaylist = action.targetPlaylistId ||
+      (action.pageType === 'home' && typeof obj.playlistId === 'string' && obj.playlistId.startsWith('RD'));
     if ((obj.videoId && obj.videoId !== action.targetVideoId) ||
-        (obj.contentId && obj.contentId !== action.targetVideoId)) {
+        (obj.contentId && obj.contentId !== (action.targetPlaylistId || action.targetVideoId)) ||
+        (checkPlaylist && obj.playlistId && obj.playlistId !== action.targetPlaylistId)) {
       action.staleData = true;
       return false;
     }
@@ -27,7 +30,7 @@
     const commands = obj.commandExecutorCommand?.commands;
     if (commands) {
       // YouTube executes the whole batch, so check even the entries after the first feedback.
-      const batch = { targetVideoId: action.targetVideoId };
+      const batch = { pageType: action.pageType, targetVideoId: action.targetVideoId, targetPlaylistId: action.targetPlaylistId };
       const results = commands.map((command) => findFeedbackCommand(command, batch, depth + 1));
       if (batch.staleData) action.staleData = true;
       else if (results.some(Boolean)) return obj;
@@ -114,34 +117,42 @@
     return Object.assign(new Error(method), { method });
   }
 
-  function getVideoId(element) {
-    const link = element.querySelector('a[href*="/watch?v="]');
-    return link ? new URL(link.href, window.location.origin).searchParams.get('v') : null;
+  function matchesCard(action, requireCard) {
+    if (requireCard && !action.element.isConnected) return false;
+    const link = action.element.querySelector('a[href*="/watch?v="], a[href*="/watch?"][href*="list=RD"], a[href*="/playlist?list=RD"]');
+    if (!link) return !requireCard;
+    const params = new URL(link.href, window.location.origin).searchParams;
+    const list = params.get('list');
+    const mix = action.pageType === 'home' && list?.startsWith('RD') ? list : undefined;
+    return params.get('v') === action.targetVideoId && mix === action.targetPlaylistId;
   }
 
   function assertCurrent(action, requireCard = true) {
     if (action.controller.signal.aborted) throw action.controller.signal.reason;
     if (window.location.href !== action.pageUrl) throw actionFailure('stale_page');
-    const currentVideoId = getVideoId(action.element);
-    if ((currentVideoId && currentVideoId !== action.targetVideoId) ||
-        (requireCard && (!action.element.isConnected || currentVideoId !== action.targetVideoId))) {
-      throw actionFailure('stale_target');
-    }
+    if (!matchesCard(action, requireCard)) throw actionFailure('stale_target');
   }
 
-  function wait(ms, action) {
+  function waitForResultChange(ms, action) {
     const signal = action.controller.signal;
     return new Promise((resolve, reject) => {
       if (signal.aborted) return reject(signal.reason);
-      const timeout = setTimeout(() => {
-        signal.removeEventListener('abort', onAbort);
-        resolve();
-      }, ms);
-      function onAbort() {
+      // Start the home transition before the browser paints the replacement.
+      // Keep polling for visibility changes that don't insert a new node.
+      const observer = action.pageType === 'home' ? new MutationObserver(() => {
+        if (findHiddenResult(action)) finish();
+      }) : null;
+      observer?.observe(action.element, { childList: true, subtree: true });
+      if (action.parent) observer?.observe(action.parent, { childList: true });
+      const timeout = setTimeout(finish, ms);
+      function finish() {
         clearTimeout(timeout);
-        reject(signal.reason);
+        observer?.disconnect();
+        signal.removeEventListener('abort', finish);
+        if (signal.aborted) reject(signal.reason);
+        else resolve();
       }
-      signal.addEventListener('abort', onAbort, { once: true });
+      signal.addEventListener('abort', finish, { once: true });
     });
   }
 
@@ -179,9 +190,8 @@
   function shouldPreserveBrowsingState(element) {
     const result = element.closest(hiddenResultSelector);
     if (!result) return false;
-    const currentVideoId = activeAction && getVideoId(activeAction.element);
     if (activeAction && !activeAction.controller.signal.aborted &&
-        (!currentVideoId || currentVideoId === activeAction.targetVideoId) &&
+        matchesCard(activeAction, false) &&
         window.location.href === activeAction.pageUrl && findHiddenResult(activeAction) === result) {
       protectResult(result, activeAction);
     }
@@ -218,7 +228,7 @@
         protectResult(result, action);
         return result;
       }
-      if (attempt < 16) await wait(100, action);
+      if (attempt < 16) await waitForResultChange(100, action);
     }
     throw actionFailure('result_timeout');
   }
@@ -236,7 +246,7 @@
   });
 
   window.addEventListener('youtube-skip-action', async function(e) {
-    const { videoId, targetVideoId, pageUrl, pageType = 'home', loggingEnabled = false } = e.detail;
+    const { videoId, targetVideoId, targetPlaylistId, pageUrl, pageType = 'home', loggingEnabled = false } = e.detail;
     const debugLog = (...args) => {
       if (loggingEnabled) console.log('[youtube_skip]', ...args);
     };
@@ -268,7 +278,7 @@
     }
 
     const action = {
-      videoId, targetVideoId, pageUrl, element: videoElement, controller: new AbortController(),
+      videoId, targetVideoId, targetPlaylistId, pageUrl, pageType, element: videoElement, controller: new AbortController(),
       parent: videoElement.parentElement,
       index: videoElement.parentElement ? Array.from(videoElement.parentElement.children).indexOf(videoElement) : -1,
       previousSibling: videoElement.previousElementSibling,

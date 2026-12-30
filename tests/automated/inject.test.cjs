@@ -11,6 +11,7 @@ const menuData = () => ({ menu: { items: [{ text: { simpleText: 'Not interested'
 
 function harness(withShared = false) {
   const timers = new Map();
+  const mutations = new Set();
   let now = 0;
   let nextTimer = 0;
   const responses = [];
@@ -125,6 +126,11 @@ function harness(withShared = false) {
   class Event { constructor(type, init) { this.type = type; Object.assign(this, init); } }
   const context = vm.createContext({
     window, document, Element, HTMLElement, URL, AbortController, CustomEvent: Event,
+    MutationObserver: class {
+      constructor(callback) { this.callback = callback; }
+      observe() { mutations.add(this.callback); }
+      disconnect() { mutations.delete(this.callback); }
+    },
     chrome: { runtime: { sendMessage() {} } },
     console: { log() {}, error: (...args) => errors.push(args) },
     setTimeout(callback, ms) { const id = ++nextTimer; timers.set(id, { time: now + ms, callback }); return id; },
@@ -171,6 +177,7 @@ function harness(withShared = false) {
   function assertRestored() {
     assertMethodsRestored();
     assert.equal(timers.size, 0);
+    assert.equal(mutations.size, 0);
   }
   function ui(onFeedback = () => {}) {
     card.data = null;
@@ -196,6 +203,7 @@ function harness(withShared = false) {
     }, { enabled: true, homeEnabled: true, threshold: '1week' });
   }
   return { node, body, parent, card, link, document, window, app, responses, commands, errors, scrolls, nativeMethods,
+    mutate() { for (const callback of [...mutations]) callback(); },
     request, cancel, advance, assertRestored, assertMethodsRestored, ui, createRuntime,
     setResolver: (resolver) => { resolveCommand = resolver; } };
 }
@@ -209,6 +217,85 @@ test('resolves a labeled feedback command and confirms the target hidden result'
   assert.equal(h.commands[0], feedback);
   assert.equal(h.responses[0].success, true);
   assert.equal(h.responses[0].method, 'api');
+  assert.equal(result.getAttribute('data-youtube-skip-result-id'), 'request-1');
+  h.assertRestored();
+});
+
+test('a Mix resolves its own labeled feedback command with playlist and seed IDs', async () => {
+  const h = harness();
+  h.link.href += '&list=RDmix&start_radio=1';
+  h.card.data = { contentId: 'RDmix', playlistId: 'RDmix', videoId: 'target', ...menuData() };
+  h.setResolver(() => h.card.append(h.node('result')));
+  h.request('mix', { targetPlaylistId: 'RDmix' });
+  await h.advance();
+  assert.deepEqual(h.commands, [feedback]);
+  assert.equal(h.responses[0].success, true);
+  h.assertRestored();
+});
+
+test('Mix targets reject mismatched playlists and seeds in renderer data and commands', async () => {
+  for (const data of [
+    { playlistId: 'RDother', ...menuData() },
+    { contentId: 'RDother', ...menuData() },
+    { videoId: 'other', ...menuData() },
+    { title: 'Not interested', commandExecutorCommand: { commands: [feedback, { feedbackEndpoint: { playlistId: 'RDother' } }] } }
+  ]) {
+    const h = harness();
+    h.link.href += '&list=RDmix';
+    h.card.data = data;
+    h.request('mix', { targetPlaylistId: 'RDmix' });
+    await h.advance();
+    assert.equal(h.commands.length, 0);
+    assert.equal(h.responses[0].method, 'stale_target');
+    h.assertRestored();
+  }
+});
+
+test('recheck the playlist when a card switches between a Mix and its first video', async () => {
+  for (const firstMix of [true, false]) {
+    const h = harness();
+    const video = h.link.href;
+    const mix = video + '&list=RDmix';
+    h.link.href = firstMix ? mix : video;
+    h.card.data = () => {
+      h.link.href = firstMix ? video : mix;
+      return menuData();
+    };
+    h.request('reused', firstMix ? { targetPlaylistId: 'RDmix' } : {});
+    await h.advance();
+    assert.equal(h.commands.length, 0);
+    assert.equal(h.responses[0].method, 'stale_target');
+    h.assertRestored();
+  }
+});
+
+test('a standalone home video rejects stale Mix renderer and batch data for the same seed', async () => {
+  for (const data of [
+    { videoId: 'target', playlistId: 'RDmix', ...menuData() },
+    { title: 'Not interested', commandExecutorCommand: { commands: [feedback, { feedbackEndpoint: { playlistId: 'RDmix' } }] } }
+  ]) {
+    const h = harness();
+    h.card.data = data;
+    h.request();
+    await h.advance();
+    assert.equal(h.commands.length, 0);
+    assert.equal(h.responses[0].method, 'stale_target');
+    h.assertRestored();
+  }
+});
+
+test('home dismissal is confirmed before the next poll only when the matching result appears', async () => {
+  const h = harness();
+  h.request();
+  await h.advance(30);
+  h.parent.append(h.node('result'));
+  h.mutate();
+  await h.advance(0);
+  assert.equal(h.responses.length, 0);
+  const result = h.card.append(h.node('result'));
+  h.mutate();
+  await h.advance(0);
+  assert.equal(h.responses[0]?.success, true);
   assert.equal(result.getAttribute('data-youtube-skip-result-id'), 'request-1');
   h.assertRestored();
 });

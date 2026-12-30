@@ -5,6 +5,7 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 const source = fs.readFileSync(path.join(__dirname, '../../src/content-shared.js'), 'utf8');
+const homeSource = fs.readFileSync(path.join(__dirname, '../../src/content-home.js'), 'utf8');
 const day = 86400000;
 const processed = 'data-youtube-skip-home-processed';
 
@@ -13,11 +14,23 @@ function card(id, age) {
   return {
     id, age, dataset: {}, isConnected: true, hidden: false,
     offsetWidth: 100, offsetHeight: 100, parentElement: null,
-    getClientRects: () => [{}], closest: () => null,
+    getClientRects: () => [{}],
+    closest(selector) {
+      return selector === 'ytd-browse[page-subtype="home"]' && !this.outsideHome ? {} : null;
+    },
     getAttribute: name => attributes.get(name) ?? null,
     setAttribute: (name, value) => attributes.set(name, value),
     removeAttribute: name => attributes.delete(name),
+    querySelectorAll(selector) {
+      return selector.includes('.ytContentMetadataViewModelMetadataRow') ? this.rows || [] : [];
+    },
     querySelector(selector) {
+      if (selector === '#metadata-line') return this.metadata || null;
+      if (selector === '.youtube-skip-home-exposure') {
+        return (this.rows || [this.metadata]).flatMap(row => row?.children || [])
+          .find(child => child.className === 'youtube-skip-home-exposure') || null;
+      }
+      if (this.href && selector.includes('/watch?v=')) return { href: this.href };
       if (selector.includes('/watch?v=') && this.id) {
         return { href: `https://www.youtube.com/watch?v=${this.id}` };
       }
@@ -26,7 +39,18 @@ function card(id, age) {
   };
 }
 
-function harness(cards, { repeat = false, counts = {}, page = 'home' } = {}) {
+function metadataRow(textContent, hasViewIcon = false) {
+  return {
+    textContent, children: [], getAttribute: () => null,
+    querySelector: selector => hasViewIcon && selector === '.ytContentMetadataViewModelLeadingIcon' ? {} : null,
+    appendChild(child) {
+      this.children.push(child);
+      child.remove = () => this.children.splice(this.children.indexOf(child), 1);
+    }
+  };
+}
+
+function harness(cards, { repeat = false, counts = {}, page = 'home', lang = 'ko' } = {}) {
   const listeners = new Map();
   const timers = new Map();
   const results = new Map();
@@ -50,7 +74,9 @@ function harness(cards, { repeat = false, counts = {}, page = 'home' } = {}) {
     }
   };
   const document = {
-    querySelectorAll: () => cards,
+    documentElement: { lang },
+    querySelectorAll: selector => selector === '.youtube-skip-home-exposure'
+      ? cards.map(element => element.querySelector(selector)).filter(Boolean) : cards,
     querySelector: selector => results.get(selector.match(/"([^"]+)"/)?.[1]) || null,
     createElement: name => ({ tagName: name.toUpperCase(), textContent: '' }),
     createTextNode: textContent => ({ textContent })
@@ -69,8 +95,10 @@ function harness(cards, { repeat = false, counts = {}, page = 'home' } = {}) {
     },
     clearTimeout: id => timers.delete(id), clearInterval: id => timers.delete(id)
   });
+  vm.runInNewContext(homeSource, { window, document });
   const state = { threshold: '1week', enabled: true, homeEnabled: true, watchEnabled: true, loggingEnabled: false, repeatEnabled: repeat, repeatThreshold: 3 };
   const adapter = {
+    ...(page === 'home' ? window.YouTubeSkipHome : {}),
     key: page, matchesPath: () => true,
     findCandidates() { scans++; return cards; },
     normalizeCandidate: element => element, isEligible: () => true,
@@ -117,10 +145,109 @@ function harness(cards, { repeat = false, counts = {}, page = 'home' } = {}) {
       expiresAt: now + 90 * day, ...values
     });
   }
-  return { window, runtime, state, actions, cancellations, respond, flush, advance, createRuntime,
+  return { window, adapter, runtime, state, actions, cancellations, respond, flush, advance, createRuntime,
     visit, messages, respondMessage, expose: element => onExposure(element),
     stats: window.YouTubeSkipShared.getStats, scans: () => scans };
 }
+
+function mixCard(list = 'RDCLAK5uy_example', seed = 'seed') {
+  return { ...card('Morning Mix', null), href: `/watch?v=${seed}&list=${list}&start_radio=1` };
+}
+
+test('home Mixes are opt-in and excluded from video age and appearance filtering', () => {
+  const mix = mixCard();
+  mix.age = 14;
+  const h = harness([mix], { repeat: true });
+  h.runtime.apply();
+  h.respondMessage('beginHomeVisit');
+  h.expose(mix);
+  assert.deepEqual(h.messages.map(entry => entry.message.action), ['beginHomeVisit']);
+  assert.equal(h.actions.length, 0);
+  assert.equal(h.stats().detected, 0);
+});
+
+test('Mixes are keyed by playlist independently of the seed video and hide without age or exposure data', async () => {
+  const mix = mixCard();
+  const duplicate = mixCard('RDCLAK5uy_example', 'other');
+  const video = card('seed', 14);
+  const h = harness([mix, duplicate, video, mixCard('RDMMseed')], { repeat: true });
+  h.state.mixEnabled = true;
+  const effects = [];
+  h.adapter.prepareDismissal = element => () => effects.push(element);
+  h.runtime.apply();
+  h.respondMessage('beginHomeVisit');
+  h.expose(mix);
+  h.expose(video);
+  assert.deepEqual(h.messages.slice(1).map(entry => entry.message.videoId), ['seed']);
+  assert.equal(h.stats().detected, 3);
+  assert.equal(h.actions[0].targetPlaylistId, 'RDCLAK5uy_example');
+  assert.equal(h.actions[0].targetVideoId, 'seed');
+  const hidden = h.respond(h.actions[0], { success: true, hidden: true });
+  await h.flush();
+  assert.equal(hidden['aria-label'], '[믹스 재생목록] Morning Mix');
+  assert.deepEqual(effects, [mix]);
+  assert.equal(h.actions[1].targetVideoId, 'seed');
+  assert.equal(h.actions[1].targetPlaylistId, undefined);
+  h.respond(h.actions[1], { success: true, hidden: true });
+  await h.flush();
+  assert.equal(h.actions[2].targetPlaylistId, 'RDMMseed');
+  h.respond(h.actions[2], { method: 'missing_command' });
+  await h.flush();
+  h.runtime.apply();
+  assert.equal(h.actions.length, 3);
+  assert.equal(h.stats().skipped, 2);
+});
+
+test('a playlist-only Mix link replaces English and Korean hidden labels and leaves Undo alone', async () => {
+  for (const message of ['Playlist removed', 'Mix hidden', '재생목록 숨김', '믹스 재생목록 숨김']) {
+    const mix = mixCard();
+    mix.href = '/playlist?list=RDmix';
+    const h = harness([mix]);
+    h.state.mixEnabled = true;
+    h.runtime.apply();
+    assert.equal(h.actions[0].targetVideoId, null);
+    assert.equal(h.actions[0].targetPlaylistId, 'RDmix');
+    const label = {
+      textContent: message, closest: () => null,
+      replaceChildren(...children) { this.children = children; },
+      setAttribute(name, value) { this[name] = value; }
+    };
+    const undo = { textContent: 'Undo', closest: () => ({}) };
+    h.respond(h.actions[0], { success: true, hidden: true, hiddenNodes: [label, undo] });
+    await h.flush();
+    assert.equal(label['aria-label'], '[믹스 재생목록] Morning Mix');
+    assert.equal(label.children[1].tagName, 'BR');
+    assert.equal(undo.textContent, 'Undo');
+  }
+});
+
+test('the Mix rule ignores titles, ordinary playlists, cards outside Home and watch recommendations', () => {
+  const outside = mixCard();
+  outside.outsideHome = true;
+  for (const page of ['home', 'watch']) {
+    const cards = [card('믹스 재생목록', 1), card('Mix', 1), mixCard('PLordinary'), outside];
+    if (page === 'watch') cards.push(mixCard('RDother'));
+    const h = harness(cards, { page });
+    h.state.mixEnabled = true;
+    h.runtime.apply();
+    assert.equal(h.actions.length, 0);
+  }
+});
+
+test('a queued Mix cannot hide a replacement with the same seed video or run after being switched off', async () => {
+  for (const change of ['disable', 'replace']) {
+    const mix = mixCard();
+    const h = harness([card('first', 14), mix]);
+    h.state.mixEnabled = true;
+    h.runtime.apply();
+    assert.equal(mix.getAttribute(processed), 'queued');
+    if (change === 'disable') h.state.mixEnabled = false;
+    else mix.href = '/watch?v=seed&list=RDother';
+    h.respond(h.actions[0]);
+    await h.flush();
+    assert.equal(h.actions.length, 1);
+  }
+});
 
 test('lowering the threshold re-evaluates checked cards after runtime reset', () => {
   const h = harness([card('two-weeks', 14)]);
@@ -320,6 +447,44 @@ test('only a tagged hidden result increments skipped and receives the reason', a
   assert.equal(h.actions.length, 2, 'A refreshed home feed can reuse a previously completed card');
 });
 
+test('only a confirmed hide plays the prepared effect on its own result without holding up the queue', async () => {
+  const h = harness([card('failed', 14), card('missing', 14), card('hidden', 14), card('next', 14)]);
+  const effects = [];
+  const prepared = [];
+  h.adapter.prepareDismissal = element => {
+    const id = element.id;
+    prepared.push([id, h.actions.length]);
+    return result => effects.push([id, result['aria-label']]);
+  };
+  h.runtime.apply();
+  h.respond(h.actions[0], { method: 'command_failed' });
+  await h.flush();
+  h.respond(h.actions[1], { success: true });
+  await h.flush();
+  assert.deepEqual(effects, []);
+  h.respond(h.actions[2], { success: true, hidden: true });
+  await h.flush();
+  assert.deepEqual(effects, [['hidden', '[14 days ago 업로드] hidden']]);
+  assert.deepEqual(prepared, [['failed', 0], ['missing', 1], ['hidden', 2], ['next', 3]]);
+  assert.equal(h.actions[3].targetVideoId, 'next');
+  h.runtime.stop();
+  h.respond(h.actions[3], { success: true, hidden: true });
+  await h.flush();
+  assert.equal(effects.length, 1);
+  assert.equal(h.stats().skipped, 1);
+});
+
+test('a failed thumbnail capture does not block filtering or the hidden reason', async () => {
+  const h = harness([card('old', 14)]);
+  h.adapter.prepareDismissal = () => { throw new Error('Image unavailable'); };
+  h.runtime.apply();
+  assert.equal(h.actions.length, 1);
+  const hidden = h.respond(h.actions[0], { success: true, hidden: true });
+  await h.flush();
+  assert.equal(hidden['aria-label'], '[14 days ago 업로드] old');
+  assert.equal(h.stats().skipped, 1);
+});
+
 test('English and Korean hidden messages show the reason and title while preserving Undo and feedback controls', async () => {
   for (const [message, undoLabel, feedbackLabel] of [
     ['Video removed', 'Undo', 'Tell us why'],
@@ -410,6 +575,67 @@ test('cards are counted and processed only once a stable video ID appears', () =
   assert.equal(h.stats().detected, 1);
   assert.equal(h.actions.length, 1);
   assert.equal(h.actions[0].targetVideoId, 'late-id');
+});
+
+test('the saved home count appears once beside views, including below the repeat threshold', () => {
+  const video = card('recent', 1);
+  const channel = metadataRow('채널 이름');
+  const stats = metadataRow('조회수 5만회 · 1일 전');
+  const h = harness([video], { repeat: true, counts: { recent: 2 }, lang: 'ko-KR' });
+  video.rows = [channel, stats, metadataRow('4K')];
+  h.runtime.apply();
+  h.respondMessage('beginHomeVisit');
+  h.expose(video);
+  assert.equal(stats.children.length, 0);
+  h.respondMessage('recordHomeExposure');
+  assert.equal(stats.children[0]?.textContent, '홈 노출 2회');
+  h.runtime.apply();
+  h.expose(video);
+  assert.deepEqual(video.rows.map(row => row.children.length), [0, 1, 0]);
+  assert.equal(h.stats().detected, 1);
+  assert.equal(h.actions.length, 0);
+  assert.equal(h.messages.length, 2);
+  h.runtime.stop();
+  assert.equal(stats.children.length, 0);
+  h.createRuntime().apply();
+  assert.equal(stats.children[0]?.textContent, '홈 노출 2회');
+});
+
+test('the first appearance survives late metadata and duplicate cards but clears on reuse and expiry', async () => {
+  const video = card('recent', 1);
+  const duplicate = card('recent', 1);
+  const h = harness([video, duplicate], { repeat: true, lang: 'en-US' });
+  h.runtime.apply();
+  h.respondMessage('beginHomeVisit');
+  h.expose(video);
+  h.respondMessage('recordHomeExposure', { expiresAt: 500 });
+  video.metadata = metadataRow('500 views · 1 day ago');
+  duplicate.metadata = metadataRow('500 views · 1 day ago');
+  h.runtime.apply();
+  assert.equal(video.metadata.children[0]?.textContent, 'Home ×1');
+  assert.equal(duplicate.metadata.children[0]?.textContent, 'Home ×1');
+  video.id = 'replacement';
+  h.runtime.apply();
+  assert.equal(video.metadata.children.length, 0);
+  await h.advance(500);
+  h.runtime.apply();
+  assert.equal(duplicate.metadata.children.length, 0);
+});
+
+test('compact view counts without an age get a badge, but a delayed reply cannot label a recycled video', () => {
+  const video = card('stream', null);
+  const stats = metadataRow('채널 이름 3.7천', true);
+  video.rows = [stats];
+  const h = harness([video], { repeat: true });
+  h.runtime.apply();
+  h.respondMessage('beginHomeVisit');
+  h.expose(video);
+  video.id = 'other';
+  h.respondMessage('recordHomeExposure');
+  assert.equal(stats.children.length, 0);
+  video.id = 'stream';
+  h.runtime.apply();
+  assert.equal(stats.children[0]?.textContent, '홈 노출 1회');
 });
 
 test('exposure replies only recheck the qualifying card without scanning the feed', () => {
@@ -551,6 +777,7 @@ test('N changes reuse visit counts and queued work checks the latest N', async (
 
 test('failed persistence and closed visit replies cannot trigger repeat actions', () => {
   const video = card('recent', 1);
+  video.metadata = metadataRow('조회수 10회 · 1일 전');
   for (const close of [false, true]) {
     const h = harness([video], { repeat: true, counts: { recent: 3 } });
     h.runtime.apply();
@@ -560,6 +787,7 @@ test('failed persistence and closed visit replies cannot trigger repeat actions'
     h.respondMessage('recordHomeExposure', { success: close });
     assert.equal(h.actions.length, 0);
     assert.equal(h.visit.counts.size, 0);
+    assert.equal(video.metadata.children.length, 0);
   }
 });
 
@@ -587,6 +815,7 @@ test('an exposure during visit registration is recorded even if the card disappe
 
 test('an old runtime may retain a committed count for the same visit but cannot act after stopping', () => {
   const video = card('recent', 1);
+  video.metadata = metadataRow('조회수 10회 · 1일 전');
   const h = harness([video], { repeat: true, counts: { recent: 3 } });
   h.runtime.apply();
   h.respondMessage('beginHomeVisit');
@@ -595,6 +824,7 @@ test('an old runtime may retain a committed count for the same visit but cannot 
   h.runtime.reset();
   h.respondMessage('recordHomeExposure');
   assert.equal(h.visit.counts.get('recent').count, 3);
+  assert.equal(video.metadata.children.length, 0);
   assert.equal(h.actions.length, 0);
   h.createRuntime().apply();
   assert.equal(h.actions.length, 1);

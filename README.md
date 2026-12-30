@@ -1,9 +1,9 @@
 # YouTube Feed Filter (유튜브 피드 필터)
 
-Current extension version: **2.0.1**
+Current extension version: **2.1.0**
 
-Automatically mark YouTube recommendations as "Not interested" based on upload age or cumulative appearances on the home feed, then show the reason and video title in YouTube's hidden-video message.
-업로드 날짜 또는 홈 피드의 누적 노출 횟수를 기준으로 추천 영상을 자동으로 "관심없음" 처리하고, YouTube의 숨김 안내 문구에 처리 사유와 제목을 표시합니다.
+Automatically mark older recommendations, repeated Home videos, or Home Mix playlists as "Not interested" and show the reason and title on the hidden card.
+오래된 추천 영상, 홈에 반복 노출된 영상, 홈의 믹스 재생목록을 설정에 따라 자동으로 "관심없음" 처리하고 숨김 카드에 사유와 제목을 표시합니다.
 
 ### 🛠 최신 개선 사항 (Recent Improvements)
 | 개선 기능 | 상세 내용 |
@@ -39,6 +39,8 @@ Automatically mark YouTube recommendations as "Not interested" based on upload a
 ### 🚀 Key Features
 - **Recommendation Cards Only**: Sponsored ad slots are excluded from upload-age filtering and home appearance counts.
 - **Repeated Home Videos**: Enable the switch beside **Home appearances** and choose the count (default 3, integer ≥ 2). A card counts when at least half is visible in a visible home tab, including while scrolling. Each video counts once per home visit. Its total expires 90 days after its last counted appearance. The repeat rule defaults to OFF.
+- **Home Appearance Badge**: With **Home appearances** on, a badge beside the view count and upload age shows how many times the video has appeared on your home feed, including this visit. It starts at `Home ×1` and leaves the thumbnail unobstructed.
+- **Hide Mix playlists on Home** — This switch below **Home appearances** defaults to OFF. When signed in with **Enable Filtering** and **Main Page** on, turn it on to mark Home Mixes as “Not interested” regardless of upload age or repeat count. A Mix adds no appearances to its first video. The rule skips regular playlists and `/watch` recommendations.
 - **Flexible Time Thresholds**: Choose to filter videos older than 1 day, 2 days, 3 days, 4 days, 5 days, 1 week, 2 weeks, 1 month, 3 months, or 6 months.
 - **Automated "Not Interested" Marking**: Submits "Not interested" without opening card menus. Cards that cannot be processed this way remain visible and do not increase Skipped.
 - **Home and Watch Recommendations**: Supports both the home feed and the related-video list on `/watch`, using separate page-specific DOM adapters.
@@ -46,9 +48,10 @@ Automatically mark YouTube recommendations as "Not interested" based on upload a
 - **Signed-in YouTube Only**: Filtering runs only when the current YouTube page is signed in, with popup and page notices when sign-in is required.
 - **Stable Watch-Page Processing**: Reacquires recommendation cards after YouTube updates the DOM and checks the current page and video before each action.
 - **Confirmed Results**: Only actions that produce YouTube's hidden-video result for the target card increment the skipped count. This confirms the page result, not server-side persistence.
-- **Hidden Reason Message**: Replaces YouTube's `Video removed`, `Video hidden`, or `동영상 숨김` result text with `[upload age]` and the video title, preserving Undo and feedback controls. Prefers the title heading over accessibility labels that include playback duration.
+- **Home Power-Off Effect** — When YouTube confirms automatic “Not interested” feedback, a visible Home card shrinks like a CRT screen switching off (560 ms). YouTube’s Undo remains available. The animation is skipped on `/watch` and when reduced motion is enabled.
+- **Hidden Reason Message** — Replaces the video or playlist removal message with the reason (upload age, repeat count, or `[믹스 재생목록]`) and title, preserving Undo and feedback controls. Prefers the title heading over accessibility labels that include playback duration.
 - **Home Feed Refresh Reset**: Re-evaluates refreshed home-feed recommendations after in-page navigation.
-- **Real-time Statistics**: Detected counts a card once its video ID is available. Skipped counts confirmed results. Both pages exclude sponsored ad slots.
+- **Real-time Statistics** — Detected counts eligible video cards and, when Mix filtering is enabled, Home Mix cards by playlist ID. Skipped counts confirmed results. Both pages exclude sponsored ad slots.
 - **Icon Badge Counts**: Shows only the Skipped count on the extension icon.
 - **YouTube Dark Theme Popup UI**: Manage settings from a token-based popup designed around YouTube dark surfaces, borders, text colors, and brand red accents.
 - **Sequential Processing**: Processes feedback actions one at a time, including across runtime restarts. Filtering waits while a user menu is open and never closes it automatically.
@@ -71,7 +74,7 @@ Automatically mark YouTube recommendations as "Not interested" based on upload a
 4. Ensure **"Enable Filtering"** is turned on.
 5. Turn **"Main Page"** and **"Watch Page"** filtering on or off independently.
 6. Optionally enable **"Debug Logging"** to inspect feedback behavior in DevTools.
-7. Confirm the Skipped counter increases only after recommendations are successfully marked as "Not interested" and the hidden-video message shows `[upload age]` plus the video title.
+7. Confirm Skipped increases only after YouTube hides a recommendation and the hidden card shows the reason and title.
 
 For repeated videos, enable the **Home appearances** switch under **Main Page**, then set its count. Counts are shared across tabs in the same Chrome profile and persist across browser restarts. A reload, a return to home, or a logo-driven home refresh starts a new visit. Only appearances while the global, Main Page, and repeat switches are enabled and YouTube is signed in are recorded.
 
@@ -112,6 +115,8 @@ After that, `git push` is blocked when source, protocol, or spec files change wi
 ### 🚀 주요 기능
 - **일반 추천 카드만 처리**: 스폰서 광고 슬롯은 업로드 기간 필터와 홈 노출 횟수 집계에서 제외합니다.
 - **반복 노출 영상 필터**: **Home appearances** 옆 토글을 켜고 누적 기준 N을 설정합니다(기본 3, 2 이상의 정수). 스크롤을 포함해 표시 중인 홈 탭에서 카드의 절반 이상이 보이면 방문당 한 번 집계합니다. 영상별 기록은 마지막 집계 후 90일이 지나면 만료됩니다. 반복 필터의 초기 상태는 OFF입니다.
+- **홈 노출 횟수 배지**: **Home appearances**를 켜면 조회수와 업로드 시점 옆에 이번 방문을 포함한 누적 노출 횟수가 `홈 노출 1회`부터 표시됩니다. 배지는 썸네일을 가리지 않습니다.
+- **홈 믹스 재생목록 필터** — 로그인 후 **Enable Filtering**과 **Main Page**를 켜고, **Home appearances** 아래의 **Hide Mix playlists on Home**을 켜세요. 기본값은 꺼짐입니다. 업로드 기간이나 노출 횟수와 관계없이 홈의 믹스 재생목록을 자동으로 ‘관심없음’ 처리합니다. 믹스는 첫 영상의 노출 횟수에 포함되지 않으며, 이 설정은 일반 재생목록과 시청 페이지에 영향을 주지 않습니다.
 - **유연한 시간 기준 설정**: 1일, 2일, 3일, 4일, 5일, 1주일, 2주일, 1개월, 3개월, 6개월 중 원하는 필터링 기준을 선택할 수 있습니다.
 - **자동 "관심없음" 처리**: 카드 메뉴를 열지 않고 "관심없음"을 요청합니다. 이 방식으로 처리할 수 없는 카드는 그대로 남으며 Skipped에 포함하지 않습니다.
 - **메인 및 시청 페이지 추천 지원**: 메인 피드와 `/watch` 우측 추천 목록을 지원하며, 페이지별 DOM 처리를 독립된 코드로 관리합니다.
@@ -119,9 +124,10 @@ After that, `git push` is blocked when source, protocol, or spec files change wi
 - **YouTube 로그인 사용자 전용**: 현재 YouTube 페이지가 로그인 상태일 때만 필터링이 실행되며, 미로그인 상태에서는 팝업과 페이지에 안내를 표시합니다.
 - **Watch 페이지 처리 안정화**: 유튜브가 추천 DOM을 갱신하면 최신 카드를 다시 탐색하며, 페이지 전환 중인 이전 요청과 YouTube의 추천 카드 DOM 후처리가 충돌하지 않도록 처리합니다.
 - **성공 결과만 반영**: 대상 카드에 YouTube의 숨김 결과가 나타난 경우에만 Skipped 통계에 반영합니다. 페이지 결과를 확인하며 서버 저장 완료까지 보장하지는 않습니다.
-- **숨김 사유 표시**: YouTube의 `동영상 숨김`·`Video removed`·`Video hidden` 결과 문구를 `[업로드 시점]`과 영상 제목으로 변경하고 실행취소·피드백 버튼을 유지합니다. 재생 시간이 포함된 접근성 안내보다 제목 영역을 우선 읽습니다.
+- **홈 카드 숨김 효과** — 자동 ‘관심없음’ 처리가 확인되면 화면에 보이는 홈 카드가 브라운관 TV를 끌 때처럼 0.56초 동안 줄어듭니다. YouTube의 실행취소는 그대로 사용할 수 있습니다. 시청 페이지에서는 이 효과가 없으며, 동작 줄이기를 켜면 홈에서도 효과를 생략합니다.
+- **숨김 사유 표시** — YouTube의 영상 또는 재생목록 숨김 안내에 업로드 시점, 누적 노출 횟수 또는 `[믹스 재생목록]`을 제목과 함께 표시하고 실행취소·피드백 버튼을 유지합니다. 재생 시간이 포함된 접근성 안내보다 제목 영역을 우선 읽습니다.
 - **홈 피드 갱신 재검사**: 유튜브 로고 클릭 등 페이지 내 이동으로 홈 피드가 갱신되면 새 추천 영상을 다시 검사합니다.
-- **실시간 통계**: 영상 ID가 확인된 카드부터 Detected에 집계하고, 숨김 결과가 확인되면 Skipped에 반영합니다. 홈과 시청 페이지 모두 광고 슬롯을 제외합니다.
+- **실시간 통계** — Detected는 영상 ID로 검사한 카드를 집계하며, 믹스 필터를 켜면 홈 믹스도 재생목록 ID로 구분해 집계합니다. Skipped에는 숨김 결과가 확인된 카드만 포함합니다. 홈과 시청 페이지 모두 광고 슬롯을 제외합니다.
 - **아이콘 배지 통계**: 확장 프로그램 아이콘에 Skipped 값만 표시합니다.
 - **유튜브 다크 테마 팝업 UI**: 유튜브 다크 테마의 배경, 표면, 테두리, 텍스트 색상, 브랜드 레드 포인트를 디자인 토큰으로 정의해 적용했습니다.
 - **순차 처리**: 런타임 재시작 중에도 feedback 작업을 한 번에 하나씩 처리합니다. 사용자가 연 메뉴가 있으면 보류하며 메뉴를 자동으로 닫지 않습니다.
@@ -144,7 +150,7 @@ After that, `git push` is blocked when source, protocol, or spec files change wi
 4. **"Enable Filtering"**이 켜져 있는지 확인합니다.
 5. **"Main Page"**와 **"Watch Page"** 토글로 각 페이지의 필터를 독립적으로 설정합니다.
 6. 필요하면 **"Debug Logging"**을 켜서 개발자 도구 콘솔 로그를 확인합니다.
-7. 추천 영상이 성공적으로 "관심없음" 처리된 뒤에만 Skipped 통계가 증가하고, 숨김 안내 문구에 `[업로드 시점]`과 영상 제목이 표시되는지 확인합니다.
+7. YouTube가 추천 카드를 숨긴 뒤에만 Skipped 통계가 증가하고, 숨김 안내 문구에 처리 사유와 제목이 표시되는지 확인합니다.
 
 반복 영상은 **Main Page** 아래의 **Home appearances** 토글을 켜고 N을 설정합니다. 누적 횟수는 같은 Chrome 프로필의 탭들이 공유하며 브라우저 재시작 후에도 유지됩니다. 새로고침·다른 페이지에서 홈 복귀·로고를 통한 홈 갱신은 새 방문입니다. 전체·Main Page·반복 필터가 모두 켜지고 YouTube에 로그인한 동안의 노출만 기록합니다.
 
@@ -189,7 +195,7 @@ node tools/check-extension.cjs
 node --test tests/automated/*.test.cjs
 ```
 
-The regression tests cover initialization, settings changes, cancellation, recycled cards, feedback selection without menu clicks, synchronous focus/scroll protection, hidden-result confirmation, visible home exposures, cumulative storage, worker restarts, and popup controls using DOM fixtures. Run the browser scenarios in `tests/manual/` against English and Korean YouTube as well. GitHub Actions runs the checks for pushes, pull requests, and releases. Release tags must match the manifest version, for example `release-v2.0.1`.
+The regression tests cover initialization, saved settings, cancellation, recycled cards, feedback selection without menu clicks, focus and scroll protection, hidden results, Home appearance counts and badges, Mix filtering, the power-off effect, worker restarts, and popup controls using DOM fixtures. Run the browser scenarios in `tests/manual/` against English and Korean YouTube as well. GitHub Actions runs the checks for pushes, pull requests, and releases. Release tags must match the manifest version, for example `release-v2.1.0`.
 
 Command discovery reads legacy renderer data and current view-model `rawProps.data` / `componentProps.data` values, including signal functions. When `resolveCommand` and `resolve` are unavailable, it uses `handleCommandWithCommandHandler` with the card's menu button as context, or the card itself if that button is absent. It does not click that button or open its menu.
 

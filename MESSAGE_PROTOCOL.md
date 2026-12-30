@@ -68,6 +68,7 @@ chrome.runtime.sendMessage({
   watchEnabled: true,
   repeatEnabled: false,
   repeatThreshold: 3,
+  mixEnabled: false,
   loggingEnabled: false
 }
 ```
@@ -79,7 +80,7 @@ chrome.runtime.sendMessage({
 ### 4. applyFilter
 **From**: background.js  
 **To**: content-script.js (all YouTube tabs)  
-**Purpose**: Reload settings and re-evaluate the current page. A changed time threshold recreates the active runtime and re-evaluates unfinished cards. Repeat settings restart only the home runtime, leaving pending `/watch` actions running. Disabling filtering cancels pending work. Unchanged settings retain the runtime. Runtime recreation preserves the current home visit and its already-recorded exposures, so settings changes do not increment exposure counts.
+**Purpose**: Reload settings and re-evaluate the current page. A changed time threshold recreates the active runtime and re-evaluates unfinished cards. Repeat and Mix settings restart only the home runtime, leaving pending `/watch` actions running. Disabling filtering cancels pending work. Unchanged settings retain the runtime. Runtime recreation preserves the current home visit and its already-recorded exposures, so settings changes do not increment exposure counts.
 
 ```javascript
 // Automatically broadcast by background.js when state changes
@@ -176,7 +177,7 @@ chrome.runtime.sendMessage({
 { detected: 12, skipped: 3 }
 ```
 
-Counts accumulate for the current tab until a full page reload. Each scan evaluates the first eligible card per video ID. Cards without a video ID and ad slots on either page are excluded from `detected`. Rechecking the same card and video ID, including while upload metadata is unavailable, does not increase `detected`. `skipped` increases only after the target card's hidden result is confirmed.
+Counts accumulate for the current tab until a full page reload. Each scan evaluates the first eligible card per video ID or enabled Home Mix playlist ID. Cards without a usable ID and ad slots on either page are excluded from `detected`. Rechecking the same card and ID, including while upload metadata is unavailable, does not increase `detected`. `skipped` increases only after the target card's hidden result is confirmed.
 
 ### 10. setRepeatFilter
 
@@ -255,6 +256,18 @@ The runtime retains the count and expiry as that video's snapshot for the curren
 
 A qualifying reply re-evaluates just that video. The runtime looks up the card from the latest scan, checks its eligibility and ID, and searches for a replacement only if the cached card is no longer valid.
 
+### 14. setMixFilter
+
+The popup sends the following message to the background.
+
+```javascript
+{ action: 'setMixFilter', enabled: true }
+```
+
+`enabled` must be a boolean. The background returns `{ success: true }` and broadcasts `applyFilter` after saving. On failure it returns `{ success: false, error: 'invalid_settings' }` or `{ success: false, error: 'storage_error' }`.
+
+This rule defaults to OFF. With global and Home filtering enabled and YouTube signed in, it queues Home Mixes whose playlist ID starts with `RD`. A Mix uses its own playlist ID for deduplication and never contributes to its first video's appearance count. Upload age and repeat count apply independently to ordinary videos.
+
 ## MAIN World Events
 
 Content and MAIN world scripts communicate through window `CustomEvent`s:
@@ -263,7 +276,8 @@ Content and MAIN world scripts communicate through window `CustomEvent`s:
 // youtube-skip-action
 {
   videoId: 'yt-skip-home-request-id', // Request ID, not the YouTube video ID
-  targetVideoId: 'youtube-video-id',
+  targetVideoId: 'youtube-video-id', // First video for a Mix, null for a playlist-only link
+  targetPlaylistId: 'RDexample', // Home Mix only, otherwise undefined
   pageType: 'home', // 'home' or 'watch'
   pageUrl: 'https://www.youtube.com/',
   loggingEnabled: false
@@ -276,11 +290,11 @@ Content and MAIN world scripts communicate through window `CustomEvent`s:
 { videoId: 'yt-skip-home-request-id', success: true, method: 'api' }
 ```
 
-Only one MAIN world action may run at a time; overlapping requests return `action_busy`. The URL and target video ID are checked before execution and after asynchronous waits. Cancellation and page navigation stop pending waits. An already submitted feedback request cannot be undone by cancellation.
+Only one MAIN world action may run at a time. Overlapping requests return `action_busy`. The page URL and the card's video and Mix playlist IDs are checked before execution and after asynchronous waits. Cancellation and page navigation stop pending waits. An already submitted feedback request cannot be undone by cancellation.
 
 Command discovery searches legacy renderer data (`data`, `__data.data`, and `__data`) and current view-model data (`rawProps.data` and `componentProps.data`), reading function-valued sources before searching for an explicitly identified "Not interested" feedback command.
 
-The search skips data and commands whose explicit `videoId` or `contentId` conflicts with `targetVideoId`. A conflicting entry disqualifies the entire command batch, even if an earlier entry contains feedback. The search can still use a matching source. If it encounters a conflict and finds no usable command, it returns `stale_target`. The script rechecks the page URL and card link immediately before calling the resolver.
+The search checks explicit `videoId` values against `targetVideoId`. A Mix must match `targetPlaylistId` in the card link and in any explicit `contentId` or `playlistId`. For ordinary videos, `contentId` must match the video ID. Home video requests also reject stale Mix playlist IDs. A conflicting entry disqualifies the entire command batch, even if an earlier entry contains feedback. The search can still use a matching source. If it encounters a conflict and finds no usable command, it returns `stale_target`. The script rechecks the page URL and card link immediately before calling the resolver.
 
 Execution uses the first callable YouTube method among `resolveCommand`, `resolve`, and `handleCommandWithCommandHandler`. The legacy methods receive the command alone. The last method also receives the card's menu button as its element context, falling back to the card itself when that button is absent. Missing capabilities return `missing_command` or `missing_resolver`; the card remains visible. There is no UI fallback: the extension does not open menus, click menu items, or dispatch Escape. If a user menu is already open, `menu_busy` defers feedback without changing that menu. These methods are YouTube internals, not a public API contract.
 
@@ -290,7 +304,7 @@ A trusted `pointerdown`, `keydown`, or `focusin` event in a result releases prot
 
 Success (`method: 'api'`) requires a new visible `.ytDismissibleItemReplacedContent` belonging to the target card or its replacement. The confirmed result receives `data-youtube-skip-result-id` with the request ID; only that result receives its reason and title. The reason is the upload age or `[홈에서 누적 N회 노출]` for repeat filtering. If both conditions qualify when the action executes, the repeat reason takes precedence. This confirms YouTube's page result, not server-side persistence. Failures include `missing_command`, `missing_resolver`, `command_failed`, `result_timeout`, `cancelled`, `stale_page`, `stale_target`, `action_busy`, and `menu_busy`. A missing MAIN-world response is reported as `timeout` by the shared runtime.
 
-Visible result labels `Video removed`, `Video hidden`, and `동영상 숨김` are replaced with the reason and title on separate lines. Text inside buttons and links is excluded so Undo and feedback controls retain their labels and behavior. If no supported label is found, the result receives an accessible reason/title label without replacing other visible content.
+Mix results display `[믹스 재생목록]` and the playlist title. Supported video, playlist and Mix labels such as `Video removed`, `Playlist hidden`, `동영상 숨김`, or `재생목록 숨김` are replaced with the reason and title on separate lines. Text inside buttons and links is excluded so Undo and feedback controls retain their labels and behavior. If no supported label is found, the result receives an accessible reason/title label without replacing other visible content.
 
 Only `action_busy` is retried immediately, up to the queue's three-attempt limit. `menu_busy` releases the pending marker for a later scan; cancellation and stale page/target failures also release unfinished work. Command, result, and response-timeout failures prevent resubmission while the failed marker remains on the same card element for the same video. Runtime restart or card replacement can re-evaluate the video. Failed actions do not increment Skipped.
 
@@ -304,6 +318,7 @@ All extension state is stored in `chrome.storage.local`:
 - **`watch_filter_enabled`**: Boolean indicating if watch-page recommendation filtering is active
 - **`repeat_filter_enabled`**: Boolean enabling cumulative home exposure filtering; defaults to `false`
 - **`repeat_exposure_threshold`**: Minimum cumulative exposure count N; safe integer of at least 2, defaults to `3`
+- **`mix_filter_enabled`** enables automatic feedback for Home Mix playlists and defaults to `false`.
 - **`logging_enabled`**: Boolean indicating if debug logging is active
 - **`home_exposure_history`** stores the active visit and recorded videos for each tab, plus the shared `legacyExpiresAt` deadline for undated records.
 - **`home_exposure_counts_<prefix>`** stores each video's `{ count, expiresAt }` shared by tabs in the same Chrome profile. The prefix is `videoId.slice(0, 2)`.
@@ -335,7 +350,7 @@ The background removes expired records on installation, update, browser startup 
 ## Error Handling
 
 - If content script is not loaded on a tab, `chrome.tabs.sendMessage()` fails silently (wrapped in `.catch()`)
-- If storage keys are missing, defaults are applied (1month, enabled=true, repeatEnabled=false, repeatThreshold=3)
+- If storage keys are missing, defaults are applied (1month, enabled=true, repeatEnabled=false, repeatThreshold=3, mixEnabled=false)
 - Filtering starts only after saved settings and the MAIN world script are loaded and YouTube is confirmed signed in
 - If the YouTube page is signed out, content script stops the active runtime and shows a sign-in notice; unknown authentication pauses filtering without assuming sign-in
 - Home and watch cards use upload metadata first, then a standalone age in the card's accessibility label. The adapters skip the title portion of a composite label. If neither source provides an age, a confirmed repeat count can still qualify a home card.

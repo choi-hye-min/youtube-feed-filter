@@ -59,7 +59,7 @@
                 <div id="filter-toggle" class="toggle-row">
                     <div class="toggle-copy">
                         <span class="toggle-title">Enable Filtering</span>
-                        <span class="toggle-subtitle">Apply your upload-age and home-repeat rules.</span>
+                        <span class="toggle-subtitle">Mark matching recommendations “Not interested”.</span>
                     </div>
                     <label class="switch" for="enable-filter" aria-label="Enable Filtering">
                         <input type="checkbox" id="enable-filter" checked>
@@ -79,8 +79,8 @@
                         </label>
                     </div>
 
-                    <div id="repeat-filter-controls" class="repeat-controls">
-                        <div class="repeat-threshold-row">
+                    <div id="home-rule-controls" class="home-rule-controls">
+                        <div class="home-rule-row">
                             <label for="repeat-threshold">Home appearances</label>
                             <input type="number" id="repeat-threshold" min="2" max="9007199254740991" step="1" value="3" aria-describedby="repeat-filter-help repeat-filter-error" disabled>
                             <label class="switch" for="enable-repeat-filter" aria-label="Enable Repeated Home Video Filtering">
@@ -90,6 +90,13 @@
                         </div>
                         <p id="repeat-filter-help" class="repeat-help">Once per visit, across tabs. Resets 90 days after the last count.</p>
                         <p id="repeat-filter-error" class="repeat-error" role="status" hidden></p>
+                        <label class="home-rule-row" for="enable-mix-filter">
+                            Hide Mix playlists on Home
+                            <span class="switch">
+                                <input type="checkbox" id="enable-mix-filter" disabled>
+                                <span class="switch-ui"></span>
+                            </span>
+                        </label>
                     </div>
 
                     <div id="watch-filter-toggle" class="toggle-row page-toggle-row">

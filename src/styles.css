@@ -243,25 +243,25 @@ select option {
     opacity: 0.58;
 }
 
-.repeat-controls {
+.home-rule-controls {
     display: flex;
     flex-direction: column;
     gap: 6px;
     padding-left: var(--yt-space-2);
 }
 
-.repeat-controls.is-disabled {
+.home-rule-controls.is-disabled {
     opacity: 0.45;
 }
 
-.repeat-threshold-row {
+.home-rule-row {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: var(--yt-space-2);
 }
 
-.repeat-threshold-row > label:first-child {
+.home-rule-row > label:first-child {
     flex: 1;
 }
 

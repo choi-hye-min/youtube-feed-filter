@@ -1,10 +1,14 @@
 # YouTube Feed Filter Privacy Policy
 
 YouTube Feed Filter reads recommendation cards on YouTube to determine video
-upload age and count repeated appearances on the home feed. It uses this
-information to apply the user's chosen filters and display results.
+upload age, count repeated appearances and identify Mix playlists on the
+home feed. It uses this information to apply the user's chosen filters and
+display results. The Home dismissal animation briefly uses the thumbnail
+and text already displayed on the card. The extension does not save these
+copies to storage.
 
-The extension stores filter settings, counters and video appearance records
+The extension keeps Detected and Skipped totals in the tab's memory.
+It stores filter settings and video appearance records
 in Chrome's local storage. Appearance records expire 90 days after their last
 counted appearance and are cleaned up periodically. Settings remain in the
 Chrome profile until changed or removed with the extension.

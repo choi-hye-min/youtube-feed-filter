@@ -12,7 +12,8 @@ document.addEventListener('DOMContentLoaded', () => {
   const enableWatchFilter = document.getElementById('enable-watch-filter');
   const enableRepeatFilter = document.getElementById('enable-repeat-filter');
   const repeatThreshold = document.getElementById('repeat-threshold');
-  const repeatControls = document.getElementById('repeat-filter-controls');
+  const enableMixFilter = document.getElementById('enable-mix-filter');
+  const homeRuleControls = document.getElementById('home-rule-controls');
   const settingsError = document.getElementById('settings-error');
   const repeatError = document.getElementById('repeat-filter-error');
   const pageToggleGroup = document.querySelector('.page-toggle-group');
@@ -47,6 +48,7 @@ document.addEventListener('DOMContentLoaded', () => {
     'watch_filter_enabled',
     'repeat_filter_enabled',
     'repeat_exposure_threshold',
+    'mix_filter_enabled',
     'logging_enabled'
   ], (result) => {
     const savedThreshold = result.filter_threshold || '1month';
@@ -67,11 +69,13 @@ document.addEventListener('DOMContentLoaded', () => {
     enableWatchFilter.checked = savedWatchEnabled;
     enableRepeatFilter.checked = savedRepeat.enabled;
     repeatThreshold.value = String(savedRepeat.threshold);
+    enableMixFilter.checked = result.mix_filter_enabled === true;
     enableLogging.checked = savedLogging;
 
     bindSetting(thresholdSelect, threshold => ({ action: 'setThreshold', threshold }));
     bindSetting(enableFilter, enabled => ({ action: 'setFilterEnabled', enabled }));
     bindSetting(enableHomeFilter, enabled => ({ action: 'setPageFilterEnabled', page: 'home', enabled }));
+    bindSetting(enableMixFilter, enabled => ({ action: 'setMixFilter', enabled }));
     bindSetting(enableWatchFilter, enabled => ({ action: 'setPageFilterEnabled', page: 'watch', enabled }));
     bindSetting(enableLogging, enabled => ({ action: 'setLoggingEnabled', enabled }));
 
@@ -187,10 +191,11 @@ document.addEventListener('DOMContentLoaded', () => {
     pageToggleGroup.classList.toggle('is-disabled', !enabled || requiresSignIn);
     enableHomeFilter.disabled = !enabled || requiresSignIn || savingSetting;
     enableWatchFilter.disabled = !enabled || requiresSignIn || savingSetting;
-    const repeatUnavailable = !enabled || !enableHomeFilter.checked || requiresSignIn;
-    repeatControls.classList.toggle('is-disabled', repeatUnavailable);
-    enableRepeatFilter.disabled = repeatUnavailable || savingSetting || savingRepeat;
-    repeatThreshold.disabled = repeatUnavailable || savingSetting || savingRepeat || !enableRepeatFilter.checked;
+    const homeRulesUnavailable = !enabled || !enableHomeFilter.checked || requiresSignIn;
+    homeRuleControls.classList.toggle('is-disabled', homeRulesUnavailable);
+    enableMixFilter.disabled = homeRulesUnavailable || savingSetting;
+    enableRepeatFilter.disabled = homeRulesUnavailable || savingSetting || savingRepeat;
+    repeatThreshold.disabled = enableRepeatFilter.disabled || !enableRepeatFilter.checked;
   }
 
   function updateStatus(threshold, enabled, homeEnabled, watchEnabled) {
@@ -207,7 +212,8 @@ document.addEventListener('DOMContentLoaded', () => {
     } else {
       const thresholdLabel = thresholdLabels[threshold] || threshold;
       const repeatLabel = homeEnabled && savedRepeat.enabled ? ` · Home repeats ${savedRepeat.threshold}+` : '';
-      statusDiv.textContent = `${activePages.join(' + ')} · ${thresholdLabel}+${repeatLabel}`;
+      const mixLabel = homeEnabled && enableMixFilter.checked ? ' · Mixes' : '';
+      statusDiv.textContent = `${activePages.join(' + ')} · ${thresholdLabel}+${repeatLabel}${mixLabel}`;
     }
   }
 });

@@ -6,12 +6,13 @@
     watchEnabled: true,
     repeatEnabled: false,
     repeatThreshold: 3,
+    mixEnabled: false,
     loggingEnabled: false
   };
   let activePageKey = null;
   let activePageUrl = null;
   let activeThreshold = null;
-  let activeRepeatSettings = null;
+  let activeHomeSettings = null;
   let homeVisit = null;
   let navigationUrl = window.location.href;
   let runtime = null;
@@ -84,9 +85,10 @@
     }
 
     const adapter = getAdapter();
-    const repeatSettings = adapter?.key === 'home'
-      ? `${filterState.repeatEnabled}:${filterState.repeatThreshold}` : null;
-    if (adapter?.key === activePageKey && activePageUrl === window.location.href && activeThreshold === filterState.threshold && activeRepeatSettings === repeatSettings) {
+    const homeSettings = adapter?.key === 'home'
+      ? `${filterState.repeatEnabled}:${filterState.repeatThreshold}:${filterState.mixEnabled}` : null;
+    if (adapter?.key === activePageKey && activePageUrl === window.location.href &&
+        activeThreshold === filterState.threshold && activeHomeSettings === homeSettings) {
       runtime?.apply();
       return;
     }
@@ -96,7 +98,7 @@
       activePageKey = adapter.key;
       activePageUrl = window.location.href;
       activeThreshold = filterState.threshold;
-      activeRepeatSettings = repeatSettings;
+      activeHomeSettings = homeSettings;
       runtime = window.YouTubeSkipShared.createRuntime(adapter, filterState, adapter.key === 'home' ? homeVisit : null);
       runtime.start();
     }
@@ -109,7 +111,7 @@
     activePageKey = null;
     activePageUrl = null;
     activeThreshold = null;
-    activeRepeatSettings = null;
+    activeHomeSettings = null;
   }
 
   function closeHomeVisit() {

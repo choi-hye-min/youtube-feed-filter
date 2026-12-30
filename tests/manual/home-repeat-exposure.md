@@ -9,9 +9,11 @@ the age rule does not submit feedback before the repeat rule can be tested.
 1. Reload the extension and YouTube. Confirm the Home appearances switch starts OFF with a count of 3.
 2. Enable the global, Main Page, and Home appearances switches. Confirm 2 and larger integers save;
    empty, fractional, negative, and 1 values show validation and do not change the saved setting.
-3. Identify video A with at least half its card on screen. Scroll away and back several times.
-   Confirm this visit records A once and does not submit repeat feedback below N.
-4. Refresh the home feed using the logo, then expose A again. Confirm the total becomes 2.
+3. Set N to 3. Choose a video with no prior count (A) and bring at least half its card into view.
+   Confirm one `Home ×1` or `홈 노출 1회` badge beside the view count and upload age.
+   Scroll away and back several times. Confirm the badge stays at 1 with no repeat feedback.
+4. Refresh the home feed using the logo, then expose A again. Confirm the badge shows
+   `Home ×2` or `홈 노출 2회` and leaves the thumbnail and duration unobstructed.
 5. On the next home visit, keep A offscreen or use a feed without A. Confirm its total stays 2.
 6. On a fourth visit, expose A. Confirm one interest-feedback action and a hidden result showing
    `[홈에서 누적 3회 노출]` with A's title. Confirm Skipped increases only after the result appears.
@@ -42,8 +44,9 @@ console.log({ record, count, expiresAt, visits: history?.visits });
    visit; returning to the first tab does not add another appearance.
 4. Stop the service worker, resume use, and reopen the browser. Confirm committed totals survive.
    A new page visit can add one appearance, while retries in an existing visit cannot add another.
-5. Disable Home appearances, Main Page, or the global switch during pending work. Confirm repeat
-   actions and new records stop. Unexpired counts remain. Re-enable and confirm no duplicate count.
+5. Disable Home appearances, Main Page, or the global switch during pending work. Confirm the
+   badges disappear, repeat actions stop, and no new appearances are recorded. Re-enable and
+   confirm the unexpired count returns without an extra appearance or duplicate badge.
 6. Sign out and confirm no recording or feedback. Sign in and check normal activation.
 7. Raise N while repeat actions are queued. Confirm cards below the new N are not processed by
    the repeat rule; cards matching the independent age rule may still be processed.
@@ -80,6 +83,8 @@ below the upload-age threshold so only the repeat rule can trigger feedback.
 6. Check the browser console for extension errors after navigation and settings changes.
 7. Change Home appearances or N while a `/watch` action is pending. Confirm the action continues
    without a second submission and no home exposure is recorded for that recommendation.
+8. Check narrow cards in light and dark themes. Confirm badges remain readable, never appear on
+   ads or `/watch` recommendations, and do not carry over when a card changes videos.
 
 ## Verification record
 

@@ -79,12 +79,6 @@
     return null;
   }
 
-  function getVideoId(element) {
-    const link = element.querySelector('a[href*="/watch?v="]');
-    if (!link) return null;
-    return new URL(link.href, window.location.origin).searchParams.get('v');
-  }
-
   function firstText(element, selectors) {
     for (const selector of selectors) {
       const node = element.querySelector(selector);
@@ -99,6 +93,11 @@
     const style = document.createElement('style');
     style.id = 'youtube-skip-styles';
     style.textContent = `
+      :where(.ytDismissibleItemReplacedContent:has(> .youtube-skip-home-crt)) { position:relative; }
+      .ytDismissibleItemReplacedContent:focus-within > .youtube-skip-home-crt { display:none; }
+      .youtube-skip-home-exposure { display:inline-block; flex:none; margin-inline-start:8px; padding:0 6px; border-radius:5px; background:#eaf4ff; color:#155da0; font:600 12px/20px Roboto,Arial,sans-serif; white-space:nowrap; pointer-events:none; }
+      [dark] .youtube-skip-home-exposure { background:#18334d; color:#92c7ff; }
+      #metadata-line:has(> .youtube-skip-home-exposure) { white-space:normal; word-break:keep-all; text-wrap:balance; -webkit-line-clamp:unset; }
       .youtube-skip-signin-notice { position:fixed; left:16px; bottom:16px; z-index:2147483647; max-width:min(360px, calc(100vw - 32px)); padding:12px 14px; border-radius:8px; background:var(--yt-spec-raised-background,#fff); border:1px solid rgba(0,0,0,.14); box-shadow:0 6px 18px rgba(0,0,0,.18); color:var(--yt-spec-text-primary,#0f0f0f); font:500 13px/1.4 Roboto,Arial,sans-serif; }
       .youtube-skip-signin-notice-title { margin-bottom:3px; font-size:14px; font-weight:700; }
       .youtube-skip-signin-notice-body { color:var(--yt-spec-text-secondary,#606060); font-weight:400; }
@@ -157,26 +156,48 @@
       return isActive() && adapter.key === 'home' && filterState.repeatEnabled && homeVisit && !homeVisit.closed;
     }
 
-    function repeatCount(videoId) {
+    function exposureCount(videoId) {
       const snapshot = homeVisit?.counts.get(videoId);
-      if (!snapshot || snapshot.expiresAt <= Date.now()) return 0;
-      return canRecordExposure() && Number.isSafeInteger(filterState.repeatThreshold) &&
-        filterState.repeatThreshold >= 2 && snapshot.count >= filterState.repeatThreshold ? snapshot.count : 0;
+      return snapshot && snapshot.expiresAt > Date.now() ? snapshot.count : 0;
     }
 
-    function videoDecision(element, videoId) {
-      const count = repeatCount(videoId);
+    function repeatCount(videoId) {
+      const count = exposureCount(videoId);
+      return count && canRecordExposure() && Number.isSafeInteger(filterState.repeatThreshold) &&
+        filterState.repeatThreshold >= 2 && count >= filterState.repeatThreshold ? count : 0;
+    }
+
+    function getCardTarget(element) {
+      const link = element.querySelector('a[href*="/watch?v="], a[href*="/watch?"][href*="list=RD"], a[href*="/playlist?list=RD"]');
+      if (!link) return null;
+      const params = new URL(link.href, window.location.origin).searchParams;
+      const videoId = params.get('v');
+      const playlistId = params.get('list');
+      if (adapter.key === 'home' && playlistId?.startsWith('RD')) {
+        if (!filterState.mixEnabled || !adapter.isHomeFeedCard(element)) return null;
+        // A Mix can share its first video with another Mix or a standalone recommendation.
+        return { element, id: `mix:${playlistId}`, playlistId, videoId };
+      }
+      return videoId ? { element, id: videoId, videoId } : null;
+    }
+
+    function videoDecision(target) {
+      const { element } = target;
+      if (target.playlistId) return { reason: '믹스 재생목록', title: adapter.extractTitle(element) };
+      const count = repeatCount(target.videoId);
       const age = adapter.extractAge(element);
       const thresholdMs = THRESHOLD_PRESETS[filterState.threshold];
       if (!count && (!age || !thresholdMs || age.ms < thresholdMs)) return null;
-      return { ageText: age?.displayText || age?.text, repeatCount: count, title: adapter.extractTitle(element) };
+      const reason = count ? `홈에서 누적 ${count}회 노출` : `${age.displayText || age.text || '기준 초과'} 업로드`;
+      return { reason, title: adapter.extractTitle(element) };
     }
 
     function recordExposure(element) {
-      if (!canRecordExposure() || !adapter.isEligible(element) || !isProcessableElement(element)) return;
-      if (!homeVisit.ready && !homeVisit.registering) return;
-      const videoId = getVideoId(element);
-      if (!videoId || homeVisit.counts.has(videoId) || homeVisit.pending.has(videoId)) return;
+      if (!canRecordExposure() || (!homeVisit.ready && !homeVisit.registering)) return;
+      const target = eligibleTarget(element);
+      if (!target || target.playlistId) return;
+      const videoId = target.videoId;
+      if (homeVisit.counts.has(videoId) || homeVisit.pending.has(videoId)) return;
       homeVisit.pending.add(videoId);
       chrome.runtime.sendMessage({ action: 'recordHomeExposure', visitId: homeVisit.id, videoId }, (response) => {
         homeVisit.pending.delete(videoId);
@@ -185,9 +206,11 @@
         if (!Number.isSafeInteger(count) || count < 0 || !Number.isSafeInteger(expiresAt) || expiresAt < 0) return;
         // Expired entries still prevent another record in the same visit.
         homeVisit.counts.set(videoId, { count, expiresAt });
+        if (!canRecordExposure()) return;
+        if (eligibleTarget(element)?.id === videoId) adapter.setExposureBadge(element, exposureCount(videoId));
         if (!repeatCount(videoId)) return;
-        const current = findCurrentElement(videoId);
-        if (current) evaluateCard(current, videoId);
+        const current = findCurrentTarget(videoId);
+        if (current) evaluateCard(current);
       });
     }
 
@@ -207,14 +230,13 @@
 
     function setHiddenResultReason(result, videoInfo) {
       if (!result) return;
-      const uploadAge = videoInfo.ageText || '기준 초과';
       const title = videoInfo.title || '알 수 없는 제목';
-      const reason = videoInfo.repeatCount ? `홈에서 누적 ${videoInfo.repeatCount}회 노출` : `${uploadAge} 업로드`;
+      const reason = videoInfo.reason;
       const ariaLabel = `[${reason}] ${title}`;
       const textNodes = Array.from(result.querySelectorAll('yt-formatted-string, h1, h2, h3, span'))
         .filter((node) =>
           !node.closest('button, tp-yt-paper-button, a') &&
-          /동영상 숨김|Video (?:hidden|removed)/i.test(node.textContent?.trim() || '')
+          /(?:동영상|재생목록|믹스) 숨김|(?:Video|Playlist|Mix) (?:hidden|removed)/i.test(node.textContent?.trim() || '')
         );
       const target = textNodes[0];
       if (target) {
@@ -257,10 +279,10 @@
       }
     }
 
-    function performAction(element, videoId) {
+    function performAction(target) {
       return new Promise((resolve) => {
         const requestId = `yt-skip-${adapter.key}-${Math.random().toString(36).slice(2, 11)}`;
-        element.dataset.youtubeSkipId = requestId;
+        target.element.dataset.youtubeSkipId = requestId;
         const timeout = setTimeout(() => cancel('timeout'), 8000);
         let finished = false;
 
@@ -289,7 +311,8 @@
         window.dispatchEvent(new CustomEvent('youtube-skip-action', {
           detail: {
             videoId: requestId,
-            targetVideoId: videoId,
+            targetVideoId: target.videoId,
+            targetPlaylistId: target.playlistId,
             pageType: adapter.key,
             pageUrl,
             loggingEnabled: filterState.loggingEnabled
@@ -308,17 +331,25 @@
         try {
           let success = false;
           let hiddenResult = null;
+          let playDismissal;
 
           for (let attempt = 0; attempt < 3 && !success && isActive(); attempt++) {
-            const element = findCurrentElement(item.videoId);
-            if (!element || processedVideos.has(item.videoId)) break;
-            const decision = videoDecision(element, item.videoId);
+            const target = findCurrentTarget(item.cardId);
+            if (!target || processedVideos.has(item.cardId)) break;
+            const element = target.element;
+            const decision = videoDecision(target);
             if (!decision) break;
 
             item.element = element;
             item.videoInfo = decision;
             element.setAttribute(attribute('processed'), 'queued');
-            const result = await performAction(element, item.videoId);
+            try {
+              playDismissal = adapter.prepareDismissal?.(element);
+            } catch (error) {
+              playDismissal = null;
+              debugLog('Could not prepare home animation', error);
+            }
+            const result = await performAction(target);
             if (!isActive()) break;
             hiddenResult = result.success
               ? document.querySelector(`[data-youtube-skip-result-id="${result.requestId}"]`)
@@ -331,18 +362,19 @@
 
           if (!isActive()) break;
           if (success) {
-            processedVideos.add(item.videoId);
+            processedVideos.add(item.cardId);
             stats.skipped++;
             updateBadge();
             setHiddenResultReason(hiddenResult, item.videoInfo);
             if (item.element.isConnected) {
               item.element.setAttribute(attribute('processed'), 'done');
-              item.element.setAttribute(attribute('video-id'), item.videoId);
+              item.element.setAttribute(attribute('video-id'), item.cardId);
             }
-          } else if (getVideoId(item.element) === item.videoId) {
+            playDismissal?.(hiddenResult);
+          } else if (getCardTarget(item.element)?.id === item.cardId) {
             if (actionMethod && !['menu_busy', 'action_busy', 'cancelled', 'stale_page', 'stale_target'].includes(actionMethod)) {
               item.element.setAttribute(attribute('processed'), 'failed');
-              debugLog('Action failed', item.videoId);
+              debugLog('Action failed', item.cardId);
             } else {
               item.element.removeAttribute(attribute('processed'));
             }
@@ -350,7 +382,7 @@
         } catch (error) {
           console.error(`[youtube_skip:${adapter.key}] Queue error`, error);
         } finally {
-          queuedVideos.delete(item.videoId);
+          queuedVideos.delete(item.cardId);
           currentItem = null;
         }
         const actionDelay = adapter.getActionDelay?.(actionMethod) ?? 700;
@@ -361,55 +393,58 @@
       processing = false;
     }
 
-    function queueAction(element, videoInfo, videoId) {
+    function queueAction(element, videoInfo, cardId) {
       const state = element.getAttribute(attribute('processed'));
-      if (!videoId || queuedVideos.has(videoId) || state === 'queued' || state === 'done') return;
+      if (!cardId || queuedVideos.has(cardId) || state === 'queued' || state === 'done') return;
       element.setAttribute(attribute('processed'), 'queued');
-      queuedVideos.add(videoId);
-      queue.push({ element, videoInfo, videoId });
+      queuedVideos.add(cardId);
+      queue.push({ element, videoInfo, cardId });
       processQueue();
     }
 
-    function findCurrentElement(videoId) {
-      const matches = (element) => element && adapter.isEligible(element) &&
-        isProcessableElement(element) && getVideoId(element) === videoId;
-      const current = cardsById.get(videoId);
-      if (matches(current)) return current;
+    function eligibleTarget(element) {
+      return element && adapter.isEligible(element) && isProcessableElement(element) ? getCardTarget(element) : null;
+    }
+
+    function findCurrentTarget(cardId) {
+      const current = eligibleTarget(cardsById.get(cardId));
+      if (current?.id === cardId) return current;
       for (const candidate of adapter.findCandidates(document)) {
-        const element = adapter.normalizeCandidate(candidate);
-        if (matches(element)) {
-          cardsById.set(videoId, element);
-          return element;
+        const target = eligibleTarget(adapter.normalizeCandidate(candidate));
+        if (target?.id === cardId) {
+          cardsById.set(cardId, target.element);
+          return target;
         }
       }
       return null;
     }
 
-    function evaluateCard(element, videoId) {
+    function evaluateCard(target) {
+      const { element, id: cardId } = target;
       const previousId = element.getAttribute(attribute('video-id'));
-      if (previousId && videoId !== previousId) {
+      if (previousId && cardId !== previousId) {
         element.removeAttribute(attribute('processed'));
       }
-      element.setAttribute(attribute('video-id'), videoId);
+      element.setAttribute(attribute('video-id'), cardId);
 
-      if (processedVideos.has(videoId)) {
+      if (processedVideos.has(cardId)) {
         element.setAttribute(attribute('processed'), 'done');
         return;
       }
 
       const state = element.getAttribute(attribute('processed'));
       if (['queued', 'done', 'failed'].includes(state)) return;
-      if (state === 'checked' && !repeatCount(videoId)) return;
-      if (detectedCards.get(element) !== videoId) {
-        detectedCards.set(element, videoId);
+      if (state === 'checked' && !repeatCount(cardId)) return;
+      if (detectedCards.get(element) !== cardId) {
+        detectedCards.set(element, cardId);
         stats.detected++;
         updateBadge();
       }
       element.setAttribute(attribute('processed'), 'detected');
 
-      const decision = videoDecision(element, videoId);
+      const decision = videoDecision(target);
       if (decision) {
-        queueAction(element, decision, videoId);
+        queueAction(element, decision, cardId);
       } else if (adapter.extractAge(element)) {
         element.setAttribute(attribute('processed'), 'checked');
       }
@@ -422,14 +457,14 @@
       cardsById.clear();
       for (const candidate of adapter.findCandidates(document)) {
         const element = adapter.normalizeCandidate(candidate);
-        if (!element || !adapter.isEligible(element)) continue;
-        if (!isProcessableElement(element)) continue;
-        const videoId = getVideoId(element);
-        if (!videoId) continue;
-        exposureObserver?.observe(element);
-        if (cardsById.has(videoId)) continue;
-        cardsById.set(videoId, element);
-        evaluateCard(element, videoId);
+        if (!element) continue;
+        const target = eligibleTarget(element);
+        if (exposureObserver) adapter.setExposureBadge(element, exposureCount(target?.id));
+        if (!target) continue;
+        if (!target.playlistId) exposureObserver?.observe(element);
+        if (cardsById.has(target.id)) continue;
+        cardsById.set(target.id, element);
+        evaluateCard(target);
       }
       exposureObserver?.refresh();
     }
@@ -457,7 +492,9 @@
       stopped = true;
       activeRequest?.cancel();
       observer?.disconnect();
+      adapter.clearDismissal?.();
       exposureObserver?.disconnect();
+      if (exposureObserver) adapter.clearExposureBadges();
       exposureObserver = null;
       clearInterval(intervalId);
       clearTimeout(scrollTimer);

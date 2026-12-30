@@ -130,11 +130,27 @@ test('threshold changes stop and reset the old runtime before reevaluating', () 
   assert.deepEqual(harness.runtimes[1].calls, ['start', 'apply']);
 });
 
-test('home repeat changes leave pending watch actions running', () => {
+test('changing Mix filtering resets pending home work and preserves the visit', () => {
+  const h = startHarness();
+  const first = h.runtimes[0];
+  assert.equal(first.state.mixEnabled, false);
+  h.applyState({ mixEnabled: true });
+  assert.deepEqual(first.calls, ['start', 'stop', 'reset']);
+  assert.equal(h.runtimes[1].state.mixEnabled, true);
+  h.applyState({ mixEnabled: true });
+  h.applyState({ mixEnabled: false });
+  assert.deepEqual(h.runtimes[1].calls, ['start', 'apply', 'stop', 'reset']);
+  assert.equal(h.runtimes[2].state.mixEnabled, false);
+  assert.equal(h.runtimes[2].visit, first.visit);
+});
+
+test('home repeat and Mix changes leave pending watch actions running', () => {
   const h = startHarness({ url: 'https://www.youtube.com/watch?v=one' });
   h.applyState({ repeatEnabled: true, repeatThreshold: 3 });
   h.applyState({ repeatThreshold: 5 });
   h.applyState({ repeatEnabled: false });
+  h.applyState({ mixEnabled: true });
+  h.applyState({ mixEnabled: false });
   assert.equal(h.runtimes.length, 1);
   assert.equal(h.runtimes[0].calls.includes('stop'), false);
 });
